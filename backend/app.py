@@ -683,8 +683,10 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         q.execute("SELECT EXISTS(SELECT 1 FROM user_achievements WHERE tg_id=%s AND achievement_key='100_cases') AS unlocked",(uid,))
         achievement_unlocked=q.fetchone()["unlocked"]
         q.execute("SELECT COUNT(*) AS n FROM friendships WHERE user_low=%s OR user_high=%s",(uid,uid)); friend_count=q.fetchone()["n"]
+        q.execute("""SELECT COUNT(*) AS n FROM inventory i JOIN gifts g ON g.id=i.gift_id
+                     WHERE i.tg_id=%s AND i.status='active' AND g.rarity='epic' AND g.active=TRUE""",(uid,)); epic_count=q.fetchone()["n"]
         q.execute("SELECT total_exp FROM users WHERE tg_id=%s",(uid,)); current_exp=int(q.fetchone()["total_exp"])
-        milestones=[("first_case","Первый кейс",opens>=1),("cases_10_exp","10 кейсов",opens>=10),("cases_50_exp","50 кейсов",opens>=50),("cases_500_exp","500 кейсов",opens>=500),("friend_1","Первый друг",friend_count>=1),("friends_10","10 друзей",friend_count>=10),("friends_50","50 друзей",friend_count>=50),("gifts_10","10 подарков",gift_count>=10),("gifts_50","50 подарков",gift_count>=50),("gifts_100","100 подарков",gift_count>=100)]
+        milestones=[("first_case","Первый кейс",opens>=1),("cases_10_exp","10 кейсов",opens>=10),("cases_50_exp","50 кейсов",opens>=50),("cases_500_exp","500 кейсов",opens>=500),("friend_1","Первый друг",friend_count>=1),("friends_10","10 друзей",friend_count>=10),("friends_50","50 друзей",friend_count>=50),("gifts_10","10 подарков",gift_count>=10),("gifts_50","50 подарков",gift_count>=50),("gifts_100","100 подарков",gift_count>=100),("secret_case_1000","Тайна тысячи",opens>=1000),("secret_epic_25","Охотник за эпиком",epic_count>=25),("secret_friends_100","Сеть контактов",friend_count>=100)]
         for akey,atitle,eligible in milestones:
             if eligible:
                 q.execute("INSERT INTO user_achievements(tg_id,achievement_key,reward) VALUES(%s,%s,500) ON CONFLICT DO NOTHING RETURNING achievement_key",(uid,akey))
@@ -1701,7 +1703,7 @@ def list_achievements(authorization: Optional[str]=Header(None)):
         q.execute("SELECT achievement_key,title FROM custom_achievements WHERE active=TRUE")
         custom_titles={x["achievement_key"]:x["title"] for x in q.fetchall()}
     titles={"first_case":"Первый кейс","cases_10_exp":"10 открытий","cases_50_exp":"50 открытий","cases_100_exp":"100 открытий","cases_500_exp":"500 открытий","friend_1":"Первый друг","friends_10":"10 друзей","friends_50":"50 друзей","gifts_10":"10 подарков в коллекции","gifts_50":"50 подарков в коллекции","gifts_100":"100 подарков в коллекции","level_5":"Уровень 5","level_10":"Уровень 10","level_25":"Уровень 25","level_50":"Уровень 50"}
-    return {"achievements":[{"key":x["achievement_key"],"title":custom_titles.get(x["achievement_key"],titles.get(x["achievement_key"],x["achievement_key"])),"reward":x["reward"],"unlocked_at":x["unlocked_at"]} for x in rows]}
+    return {"achievements":[{"key":x["achievement_key"],"title":custom_titles.get(x["achievement_key"],titles.get(x["achievement_key"],x["achievement_key"])),"reward":x["reward"],"unlocked_at":x["unlocked_at"],"secret":x["achievement_key"].startswith("secret_")} for x in rows]}
 
 @app.get("/api/collection")
 def get_collection(authorization: Optional[str]=Header(None)):
