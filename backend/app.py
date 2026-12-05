@@ -64,6 +64,33 @@ def notify_admins_about_withdrawal(request_id, user_id, username, first_name, gi
             print(f"Withdrawal notification failed for admin {admin_id}: {exc}")
 
 
+def notify_admins_about_virtual_premium_win(user_id, username, first_name, case_name, gift_name):
+    if not BOT_TOKEN or not ADMIN_IDS:
+        print("Premium virtual-win notification skipped: BOT_TOKEN or ADMIN_IDS is missing")
+        return
+    display_name = html.escape(first_name or "Пользователь")
+    user_label = "@" + html.escape(username) if username else "username не указан"
+    message = (
+        "✨ <b>Выпал виртуальный предмет ALASKA PREMIUM</b>\n\n"
+        + "🎁 Предмет: <b>" + html.escape(gift_name) + "</b>\n"
+        + "📦 Кейс: <b>" + html.escape(case_name) + "</b>\n"
+        + "👤 Пользователь: " + display_name + "\n"
+        + "🔗 " + user_label + "\n"
+        + "🆔 Telegram ID: <code>" + str(user_id) + "</code>\n\n"
+        + "Это виртуальный предмет внутри ALASKA GIFTS, а не подписка Telegram Premium. Продажа, обмен и вывод недоступны."
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            payload = urllib.parse.urlencode({"chat_id": str(admin_id), "text": message, "parse_mode": "HTML", "disable_web_page_preview": "true"}).encode("utf-8")
+            request = urllib.request.Request("https://api.telegram.org/bot" + BOT_TOKEN + "/sendMessage", data=payload, method="POST")
+            with urllib.request.urlopen(request, timeout=8) as response:
+                result = json.loads(response.read().decode("utf-8"))
+                if not result.get("ok"):
+                    print("Premium virtual-win notification failed for admin", admin_id, result)
+        except Exception as exc:
+            print("Premium virtual-win notification failed for admin", admin_id, exc)
+
+
 def db():
     if not DATABASE_URL:
         raise HTTPException(503, "DATABASE_URL is not configured")
@@ -588,6 +615,7 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
                   (uid,-total_price,f"Открытие кейса {case['name']} ×{quantity}"))
         results=[]
+        premium_wins=[]
         for reward in selected_rewards:
             if reward["reward_type"]=="balance":
                 amount=int(reward["reward_amount"])
@@ -605,6 +633,8 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
                 q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,%s) RETURNING id",
                           (uid,gift["id"],can_withdraw))
                 inventory_id=q.fetchone()["id"]
+                if gift["name"] in ("ALASKA PREMIUM · 3 месяца", "ALASKA PREMIUM · 6 месяцев", "ALASKA PREMIUM · 12 месяцев"):
+                    premium_wins.append(gift["name"])
                 q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,%s,'gift')",
                           (uid,case_id,gift["id"]))
                 results.append({**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},
@@ -628,6 +658,8 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
         response={"ok":True,"gifts":results,"balance":new_balance,"achievement":achievement,"opened":quantity}
         if quantity==1:
             response["gift"]=results[0]
+    for premium_name in premium_wins:
+        notify_admins_about_virtual_premium_win(uid, u.get("username"), u.get("first_name", ""), case["name"], premium_name)
     return response
 
 @app.post("/api/tasks/{task_id}/claim")
