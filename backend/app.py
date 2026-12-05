@@ -213,6 +213,11 @@ def init_db():
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           CHECK(referred_id <> referrer_id)
         );
+        CREATE TABLE IF NOT EXISTS referral_task_progress(
+          tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,
+          progress_count INTEGER NOT NULL DEFAULT 0 CHECK(progress_count >= 0),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         CREATE TABLE IF NOT EXISTS promo_codes(
           id BIGSERIAL PRIMARY KEY,
           code TEXT NOT NULL UNIQUE,
@@ -464,6 +469,10 @@ def register_referral(payload: ReferralStart, x_bot_token: Optional[str]=Header(
         q.execute("UPDATE users SET balance=balance+3 WHERE tg_id=%s", (payload.referrer_id,))
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,3,%s)",
                   (payload.referrer_id, "Реферальное вознаграждение"))
+        q.execute("""INSERT INTO referral_task_progress(tg_id,progress_count)
+                     VALUES(%s,1) ON CONFLICT(tg_id) DO UPDATE
+                     SET progress_count=referral_task_progress.progress_count+1,updated_at=NOW()""",
+                  (payload.referrer_id,))
     return {"ok": True, "rewarded": True, "reward": 3}
 
 @app.get("/health")
@@ -561,13 +570,17 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s",(uid,)); opens=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n, COALESCE(SUM(reward),0) AS earned FROM referrals WHERE referrer_id=%s",(uid,))
         referral_stats=q.fetchone()
+        q.execute("SELECT progress_count FROM referral_task_progress WHERE tg_id=%s",(uid,))
+        referral_task_row=q.fetchone()
+        referral_task_progress=referral_task_row["progress_count"] if referral_task_row else 0
         q.execute("SELECT EXISTS(SELECT 1 FROM user_achievements WHERE tg_id=%s AND achievement_key='100_cases') AS unlocked",(uid,))
         achievement_unlocked=q.fetchone()["unlocked"]
         q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users WHERE NOT (tg_id = ANY(%s)) ORDER BY balance DESC LIMIT 10",(list(ADMIN_IDS),))
         top=q.fetchall()
     return {"user":{"id":uid,"name":me["first_name"],"username":me["username"],"balance":me["balance"],
       "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,
-      "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],"is_admin":uid in ADMIN_IDS},
+      "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],
+      "referral_task_progress":referral_task_progress,"is_admin":uid in ADMIN_IDS},
       "cases":cases,"tasks":tasks,"inventory":inventory,"upgrade_gifts":upgrade_gifts,"rating":top,
       "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 50 AC","reward":50,"target":100,"unlocked":achievement_unlocked}}
 
@@ -676,6 +689,31 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
     for premium_name in premium_wins:
         notify_admins_about_virtual_premium_win(uid, u.get("username"), u.get("first_name", ""), case["name"], premium_name)
     return response
+
+@app.post("/api/referrals/claim-bear")
+def claim_referral_bear(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); ensure_user(u); uid=int(u["id"])
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT progress_count FROM referral_task_progress WHERE tg_id=%s FOR UPDATE",(uid,))
+        row=q.fetchone()
+        progress=int(row["progress_count"]) if row else 0
+        if progress < 10:
+            raise HTTPException(400, f"Нужно пригласить ещё {10-progress} пользователей по своей ссылке")
+        q.execute("SELECT id FROM gifts WHERE name='Мишка' AND active=TRUE ORDER BY id LIMIT 1")
+        bear=q.fetchone()
+        if not bear:
+            raise HTTPException(503,"Подарок «Мишка» временно недоступен")
+        q.execute("""UPDATE referral_task_progress SET progress_count=progress_count-10,updated_at=NOW()
+                     WHERE tg_id=%s AND progress_count>=10 RETURNING progress_count""",(uid,))
+        updated=q.fetchone()
+        if not updated:
+            raise HTTPException(409,"Награда уже была получена. Обнови приложение.")
+        q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,FALSE) RETURNING id",
+                  (uid,bear["id"]))
+        inventory_id=q.fetchone()["id"]
+    return {"ok":True,"reward":"Мишка","emoji":"🧸","inventory_id":inventory_id,
+            "progress":updated["progress_count"],"message":"Мишка добавлен в твой инвентарь!"}
+
 
 @app.post("/api/tasks/{task_id}/claim")
 def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
