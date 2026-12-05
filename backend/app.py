@@ -563,7 +563,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         referral_stats=q.fetchone()
         q.execute("SELECT EXISTS(SELECT 1 FROM user_achievements WHERE tg_id=%s AND achievement_key='100_cases') AS unlocked",(uid,))
         achievement_unlocked=q.fetchone()["unlocked"]
-        q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users ORDER BY balance DESC LIMIT 10")
+        q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users WHERE NOT (tg_id = ANY(%s)) ORDER BY balance DESC LIMIT 10",(list(ADMIN_IDS),))
         top=q.fetchall()
     return {"user":{"id":uid,"name":me["first_name"],"username":me["username"],"balance":me["balance"],
       "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,
