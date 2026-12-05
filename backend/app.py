@@ -34,9 +34,13 @@ def notify_admins_about_withdrawal(request_id, user_id, username, first_name, gi
         "Открой ALASKA GIFTS → Админ → Заявки на вывод, чтобы обработать её."
     )
     keyboard = {
-        "inline_keyboard": [[
-            {"text": "👤 Открыть профиль пользователя", "url": f"tg://user?id={user_id}"}
-        ]]
+        "inline_keyboard": [
+            [
+                {"text": "✅ Вывод отправлен", "callback_data": f"wd:complete:{request_id}"},
+                {"text": "❌ Отклонить", "callback_data": f"wd:reject:{request_id}"}
+            ],
+            [{"text": "👤 Открыть профиль пользователя", "url": f"tg://user?id={user_id}"}]
+        ]
     }
     for admin_id in ADMIN_IDS:
         try:
@@ -530,6 +534,47 @@ def reject_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(No
         q.execute("""UPDATE gift_withdrawals SET status='rejected',processed_at=NOW(),processed_by=%s
           WHERE id=%s""",(admin,request_id))
     return {"ok":True,"status":"rejected"}
+
+class BotWithdrawalAction(BaseModel):
+    admin_id: int
+
+
+def verify_bot_admin(admin_id: int, x_bot_token: Optional[str]):
+    if not BOT_TOKEN or not x_bot_token or not hmac.compare_digest(x_bot_token, BOT_TOKEN):
+        raise HTTPException(403, "Forbidden")
+    if admin_id not in ADMIN_IDS:
+        raise HTTPException(403, "Admin access denied")
+
+
+@app.post("/api/bot/withdrawals/{request_id}/complete")
+def bot_complete_withdrawal(request_id: int, body: BotWithdrawalAction, x_bot_token: Optional[str]=Header(None)):
+    verify_bot_admin(body.admin_id, x_bot_token)
+    with db() as c, c.cursor() as q:
+        q.execute("""SELECT id,inventory_id,tg_id,status FROM gift_withdrawals
+                     WHERE id=%s FOR UPDATE""", (request_id,))
+        req=q.fetchone()
+        if not req: raise HTTPException(404, "Заявка не найдена")
+        if req["status"]!="pending": raise HTTPException(409, "Заявка уже обработана")
+        q.execute("""UPDATE inventory SET status='withdrawn'
+                     WHERE id=%s AND tg_id=%s AND status='active'""", (req["inventory_id"],req["tg_id"]))
+        if q.rowcount!=1: raise HTTPException(409, "Предмет уже отсутствует в инвентаре")
+        q.execute("""UPDATE gift_withdrawals SET status='completed',processed_at=NOW(),processed_by=%s
+                     WHERE id=%s""", (body.admin_id,request_id))
+    return {"ok":True,"status":"completed"}
+
+
+@app.post("/api/bot/withdrawals/{request_id}/reject")
+def bot_reject_withdrawal(request_id: int, body: BotWithdrawalAction, x_bot_token: Optional[str]=Header(None)):
+    verify_bot_admin(body.admin_id, x_bot_token)
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT id,status FROM gift_withdrawals WHERE id=%s FOR UPDATE", (request_id,))
+        req=q.fetchone()
+        if not req: raise HTTPException(404, "Заявка не найдена")
+        if req["status"]!="pending": raise HTTPException(409, "Заявка уже обработана")
+        q.execute("""UPDATE gift_withdrawals SET status='rejected',processed_at=NOW(),processed_by=%s
+                     WHERE id=%s""", (body.admin_id,request_id))
+    return {"ok":True,"status":"rejected"}
+
 
 class PromoCreate(BaseModel):
     code:str=Field(min_length=3,max_length=32)
