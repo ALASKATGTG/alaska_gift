@@ -78,6 +78,11 @@ def init_db():
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), best_gift_value BIGINT NOT NULL DEFAULT 0,
           cases_opened BIGINT NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS app_settings(
+          key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT ''
+        );
+        INSERT INTO app_settings(key,value) VALUES('maintenance_until','')
+        ON CONFLICT(key) DO NOTHING;
         CREATE TABLE IF NOT EXISTS ledger(
           id BIGSERIAL PRIMARY KEY, tg_id BIGINT NOT NULL REFERENCES users(tg_id),
           amount BIGINT NOT NULL, reason TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -389,6 +394,35 @@ def register_referral(payload: ReferralStart, x_bot_token: Optional[str]=Header(
 @app.get("/health")
 def health():
     return {"ok":True,"service":"ALASKA GIFTS"}
+
+def maintenance_state():
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT value FROM app_settings WHERE key='maintenance_until'")
+        row=q.fetchone()
+        value=(row or {}).get("value") or ""
+        q.execute("SELECT CASE WHEN %s<>'' AND %s::timestamptz>NOW() THEN TRUE ELSE FALSE END AS active", (value,value))
+        active=q.fetchone()["active"]
+    return {"active": bool(active), "until": value if active else None}
+
+@app.get("/api/maintenance")
+def get_maintenance():
+    return maintenance_state()
+
+@app.post("/api/admin/maintenance/start")
+def start_maintenance(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS:
+        raise HTTPException(403,"Доступ запрещён")
+    with db() as c, c.cursor() as q:
+        q.execute("""UPDATE app_settings
+                     SET value=(NOW()+INTERVAL '1 hour')::timestamptz::text
+                     WHERE key='maintenance_until'
+                     RETURNING value""")
+        row=q.fetchone()
+        if not row:
+            q.execute("INSERT INTO app_settings(key,value) VALUES('maintenance_until',(NOW()+INTERVAL '1 hour')::timestamptz::text) RETURNING value")
+            row=q.fetchone()
+    return {"ok":True,"active":True,"until":row["value"]}
 
 @app.get("/api/bootstrap")
 def bootstrap(authorization: Optional[str]=Header(None)):
