@@ -249,7 +249,7 @@ def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header
     u=current_user(authorization); ensure_user(u); uid=int(u["id"])
     with db() as c,c.cursor() as q:
         q.execute("""SELECT i.id,i.gift_id,g.name FROM inventory i JOIN gifts g ON g.id=i.gift_id
-          WHERE i.id=%s AND i.tg_id=%s FOR UPDATE OF i""",(inventory_id,uid))
+          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
         if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
         q.execute("""INSERT INTO gift_withdrawals(inventory_id,tg_id,gift_id)
