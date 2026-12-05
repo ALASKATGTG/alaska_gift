@@ -424,6 +424,16 @@ def start_maintenance(authorization: Optional[str]=Header(None)):
             row=q.fetchone()
     return {"ok":True,"active":True,"until":row["value"]}
 
+
+@app.post("/api/admin/maintenance/stop")
+def stop_maintenance(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS:
+        raise HTTPException(403,"Доступ запрещён")
+    with db() as c, c.cursor() as q:
+        q.execute("UPDATE app_settings SET value='' WHERE key='maintenance_until'")
+    return {"ok":True,"active":False,"until":None}
+
 @app.get("/api/bootstrap")
 def bootstrap(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); me=ensure_user(u); uid=int(u["id"])
@@ -478,13 +488,16 @@ def get_case_details(case_id: int, authorization: Optional[str] = Header(None)):
 
 
 @app.post("/api/cases/{case_id}/open")
-def open_case(case_id:int, authorization: Optional[str]=Header(None)):
+def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(None)):
+    if quantity < 1 or quantity > 10:
+        raise HTTPException(400,"За один раз можно открыть от 1 до 10 кейсов")
     u=current_user(authorization); me=ensure_user(u); uid=int(u["id"])
     with db() as c, c.cursor() as q:
         q.execute("SELECT * FROM cases WHERE id=%s AND active=TRUE FOR UPDATE",(case_id,)); case=q.fetchone()
         if not case: raise HTTPException(404,"Кейс не найден")
+        total_price=int(case["price"])*quantity
         q.execute("SELECT balance FROM users WHERE tg_id=%s FOR UPDATE",(uid,)); balance=q.fetchone()["balance"]
-        if balance < case["price"]: raise HTTPException(400,"Недостаточно AC")
+        if balance < total_price: raise HTTPException(400,"Недостаточно AC для выбранного количества кейсов")
         q.execute("""SELECT g.id,g.name,g.emoji,g.rarity,g.virtual_value,cr.weight,
                             cr.reward_type,cr.reward_amount
           FROM case_rewards cr LEFT JOIN gifts g ON g.id=cr.gift_id
@@ -492,39 +505,38 @@ def open_case(case_id:int, authorization: Optional[str]=Header(None)):
         rewards=q.fetchall()
         if not rewards: raise HTTPException(409,"В кейсе пока нет наград")
         import random
-        reward=random.choices(rewards,weights=[x["weight"] for x in rewards],k=1)[0]
-        q.execute("UPDATE users SET balance=balance-%s,cases_opened=cases_opened+1 WHERE tg_id=%s",
-                  (case["price"],uid))
-        q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,-case["price"],"Открытие кейса"))
-        if reward["reward_type"]=="balance":
-            amount=int(reward["reward_amount"])
-            q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(amount,uid))
-            q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
-                      (uid,amount,"Выигрыш в кейсе "+case["name"]))
-            q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,NULL,'balance')",
-                      (uid,case_id))
-            q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
-            new_balance=q.fetchone()["balance"]
-            result={"type":"balance","amount":amount,"name":f"+{amount} AC","emoji":"⭐","balance":new_balance}
-        else:
-            gift=reward
-            q.execute("UPDATE users SET best_gift_value=GREATEST(best_gift_value,%s) WHERE tg_id=%s",
-                      (gift["virtual_value"],uid))
-            can_withdraw = case.get("category") != "custom_virtual"
-            q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,%s) RETURNING id",
-                      (uid,gift["id"],can_withdraw))
-            inventory_id=q.fetchone()["id"]
-            q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,%s,'gift')",
-                      (uid,case_id,gift["id"]))
-            q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
-            new_balance=q.fetchone()["balance"]
-            result={**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},
-                    "inventory_id":inventory_id,"balance":new_balance,"type":"gift","withdrawable":can_withdraw}
-        # Разовая награда за 100 открытий: начисляется автоматически и защищена уникальным ключом.
-        q.execute("SELECT cases_opened FROM users WHERE tg_id=%s",(uid,))
-        total_opens=q.fetchone()["cases_opened"]
+        selected_rewards=random.choices(rewards,weights=[x["weight"] for x in rewards],k=quantity)
+        q.execute("UPDATE users SET balance=balance-%s,cases_opened=cases_opened+%s WHERE tg_id=%s",
+                  (total_price,quantity,uid))
+        q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
+                  (uid,-total_price,f"Открытие кейса {case['name']} ×{quantity}"))
+        results=[]
+        for reward in selected_rewards:
+            if reward["reward_type"]=="balance":
+                amount=int(reward["reward_amount"])
+                q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(amount,uid))
+                q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
+                          (uid,amount,"Выигрыш в кейсе "+case["name"]))
+                q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,NULL,'balance')",
+                          (uid,case_id))
+                results.append({"type":"balance","amount":amount,"name":f"+{amount} AC","emoji":"⭐"})
+            else:
+                gift=reward
+                q.execute("UPDATE users SET best_gift_value=GREATEST(best_gift_value,%s) WHERE tg_id=%s",
+                          (gift["virtual_value"],uid))
+                can_withdraw = case.get("category") != "custom_virtual"
+                q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,%s) RETURNING id",
+                          (uid,gift["id"],can_withdraw))
+                inventory_id=q.fetchone()["id"]
+                q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,%s,'gift')",
+                          (uid,case_id,gift["id"]))
+                results.append({**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},
+                                "inventory_id":inventory_id,"type":"gift","withdrawable":can_withdraw})
+        q.execute("SELECT cases_opened,balance FROM users WHERE tg_id=%s",(uid,))
+        user_state=q.fetchone()
+        new_balance=user_state["balance"]
         achievement=None
-        if total_opens >= 100:
+        if user_state["cases_opened"] >= 100:
             q.execute("""INSERT INTO user_achievements(tg_id,achievement_key,reward)
                          VALUES(%s,'100_cases',50) ON CONFLICT DO NOTHING RETURNING achievement_key""",(uid,))
             if q.fetchone():
@@ -533,9 +545,13 @@ def open_case(case_id:int, authorization: Optional[str]=Header(None)):
                           (uid,"Достижение: открыто 100 кейсов"))
                 q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
                 new_balance=q.fetchone()["balance"]
-                result["balance"]=new_balance
                 achievement={"key":"100_cases","title":"Марафон кейсов","reward":50}
-    return {"ok":True,"gift":result,"balance":new_balance,"achievement":achievement}
+        for item in results:
+            item["balance"]=new_balance
+        response={"ok":True,"gifts":results,"balance":new_balance,"achievement":achievement,"opened":quantity}
+        if quantity==1:
+            response["gift"]=results[0]
+    return response
 
 @app.post("/api/tasks/{task_id}/claim")
 def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
