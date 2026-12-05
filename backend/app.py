@@ -1523,6 +1523,17 @@ def admin_remove_inventory(user_id:int, inventory_id:int, authorization:Optional
         q.execute("INSERT INTO admin_inventory_actions(admin_tg_id,user_tg_id,inventory_id,gift_id,action) VALUES(%s,%s,%s,%s,'remove')",(admin,user_id,inventory_id,item["gift_id"]))
     return {"ok":True,"removed":item["name"]}
 
+@app.get("/api/moderation/users")
+def moderation_users(authorization:Optional[str]=Header(None)):
+    user=current_user(authorization)
+    if not (staff_has_permission(user,"view_users") or staff_has_permission(user,"user_moderation")):
+        raise HTTPException(403,"Недостаточно прав")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT tg_id,username,first_name,balance,cases_opened,is_blocked,blocked_reason
+                     FROM users WHERE NOT (tg_id=ANY(%s)) ORDER BY created_at DESC LIMIT 200""",(list(ADMIN_IDS),))
+        rows=q.fetchall()
+    return {"users":rows}
+
 @app.patch("/api/admin/users/{user_id}/block")
 def admin_set_user_block(user_id:int, body:AdminBlockInput, authorization:Optional[str]=Header(None)):
     u=current_user(authorization); admin=int(u["id"])
