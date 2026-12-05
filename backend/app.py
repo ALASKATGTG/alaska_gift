@@ -770,6 +770,19 @@ def delete_admin_case(case_id: int, authorization: Optional[str] = Header(None))
     return {"ok": True}
 
 
+@app.post("/api/admin/cases/{case_id}/activate")
+def activate_admin_case(case_id: int, authorization: Optional[str] = Header(None)):
+    u = current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS:
+        raise HTTPException(403, "Доступ запрещён")
+    with db() as c, c.cursor() as q:
+        q.execute("""UPDATE cases SET active=TRUE
+                     WHERE id=%s AND category='custom_virtual' RETURNING id""", (case_id,))
+        if not q.fetchone():
+            raise HTTPException(404, "Авторский кейс не найден")
+    return {"ok": True}
+
+
 class CollectiblePriceUpdate(BaseModel):
     virtual_value: int = Field(ge=0, le=1000000000)
 
