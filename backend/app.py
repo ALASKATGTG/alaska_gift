@@ -627,18 +627,30 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
                 results.append({"type":"balance","amount":amount,"name":f"+{amount} AC","emoji":"⭐"})
             else:
                 gift=reward
-                q.execute("UPDATE users SET best_gift_value=GREATEST(best_gift_value,%s) WHERE tg_id=%s",
-                          (gift["virtual_value"],uid))
-                can_withdraw = case.get("category") != "custom_virtual"
-                q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,%s) RETURNING id",
-                          (uid,gift["id"],can_withdraw))
-                inventory_id=q.fetchone()["id"]
-                if gift["name"] in ("ALASKA PREMIUM · 3 месяца", "ALASKA PREMIUM · 6 месяцев", "ALASKA PREMIUM · 12 месяцев"):
+                is_premium_prize = gift["name"] in (
+                    "ALASKA PREMIUM · 3 месяца",
+                    "ALASKA PREMIUM · 6 месяцев",
+                    "ALASKA PREMIUM · 12 месяцев",
+                )
+                inventory_id = None
+                can_withdraw = False if is_premium_prize else case.get("category") != "custom_virtual"
+                if is_premium_prize:
+                    # ALASKA PREMIUM is shown only in the opening-result popup.
+                    # It is deliberately not inserted into the user's inventory.
                     premium_wins.append(gift["name"])
+                else:
+                    q.execute("UPDATE users SET best_gift_value=GREATEST(best_gift_value,%s) WHERE tg_id=%s",
+                              (gift["virtual_value"],uid))
+                    q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,%s) RETURNING id",
+                              (uid,gift["id"],can_withdraw))
+                    inventory_id=q.fetchone()["id"]
                 q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,%s,'gift')",
                           (uid,case_id,gift["id"]))
-                results.append({**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},
-                                "inventory_id":inventory_id,"type":"gift","withdrawable":can_withdraw})
+                result_item = {**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},
+                               "type":"premium_virtual" if is_premium_prize else "gift"}
+                if inventory_id is not None:
+                    result_item.update({"inventory_id":inventory_id,"withdrawable":can_withdraw})
+                results.append(result_item)
         q.execute("SELECT cases_opened,balance FROM users WHERE tg_id=%s",(uid,))
         user_state=q.fetchone()
         new_balance=user_state["balance"]
