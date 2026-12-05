@@ -2005,7 +2005,8 @@ def admin_create_season_collection(body:dict,authorization: Optional[str]=Header
     gift_ids=body.get("gift_ids") or []
     frame_title=str(body.get("frame_title") or "").strip()
     frame_icon=str(body.get("frame_icon") or "❄").strip()[:8]
-    reward_exp=int(body.get("reward_exp") or 500)
+    reward_raw=body.get("reward_exp",500)
+    reward_exp=int(500 if reward_raw is None or reward_raw=="" else reward_raw)
     if len(title)<2 or len(title)>80: raise HTTPException(400,"Название должно содержать от 2 до 80 символов")
     if not isinstance(gift_ids,list) or len(gift_ids)<2 or len(gift_ids)>30: raise HTTPException(400,"Добавь от 2 до 30 подарков")
     try: ids=list(dict.fromkeys(int(x) for x in gift_ids))
