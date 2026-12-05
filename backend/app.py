@@ -1857,3 +1857,43 @@ def claim_collection_set(body:dict,authorization: Optional[str]=Header(None)):
         q.execute("UPDATE users SET total_exp=total_exp+500 WHERE tg_id=%s",(uid,))
         add_app_notice(q,uid,"collection_set","Коллекция завершена","За полный набор начислено 500 EXP.")
     return {"ok":True,"exp_reward":500}
+
+
+@app.get("/api/admin/cosmetics")
+def admin_list_cosmetics(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,kind,title,icon,description,unlock_level,active FROM cosmetic_items ORDER BY kind,unlock_level,id")
+        items=q.fetchall()
+    return {"items":items}
+
+@app.post("/api/admin/cosmetics")
+def admin_create_cosmetic(body:dict,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    kind=str(body.get("kind") or "")
+    title=str(body.get("title") or "").strip()
+    icon=str(body.get("icon") or "✦").strip()
+    description=str(body.get("description") or "").strip()
+    try: unlock_level=int(body.get("unlock_level") or 1)
+    except (TypeError,ValueError): raise HTTPException(400,"Некорректный уровень")
+    if kind not in ("title","frame") or not title or len(title)>48 or len(icon)>8 or unlock_level<1 or unlock_level>1000:
+        raise HTTPException(400,"Проверь тип, название, значок и уровень открытия")
+    with db() as c,c.cursor() as q:
+        q.execute("INSERT INTO cosmetic_items(kind,title,icon,description,unlock_level) VALUES(%s,%s,%s,%s,%s) RETURNING id,kind,title,icon,description,unlock_level,active",(kind,title,icon,description,unlock_level))
+        item=q.fetchone()
+    return {"ok":True,"item":item}
+
+@app.post("/api/admin/users/{user_id}/cosmetics/{cosmetic_id}")
+def admin_grant_cosmetic(user_id:int,cosmetic_id:int,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,title,kind FROM cosmetic_items WHERE id=%s AND active=TRUE",(cosmetic_id,)); item=q.fetchone()
+        if not item: raise HTTPException(404,"Элемент оформления не найден")
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(user_id,))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь не найден")
+        q.execute("INSERT INTO user_cosmetics(tg_id,cosmetic_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(user_id,cosmetic_id))
+        add_app_notice(q,user_id,"cosmetic_granted","Новое оформление профиля",f"Администратор выдал: {item['title']}.")
+    return {"ok":True,"title":item["title"],"kind":item["kind"]}
