@@ -754,10 +754,12 @@ def upgrade_inventory_gift(inventory_id:int, body:dict, authorization:Optional[s
 def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(None)):
     u=current_user(authorization); ensure_user(u); uid=int(u["id"])
     with db() as c,c.cursor() as q:
-        q.execute("""SELECT i.id,g.name,g.virtual_value FROM inventory i JOIN gifts g ON g.id=i.gift_id
+        q.execute("""SELECT i.id,g.name,g.virtual_value,i.withdrawable FROM inventory i JOIN gifts g ON g.id=i.gift_id
           WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
         if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
+        if not item["withdrawable"]:
+            raise HTTPException(400,"Этот виртуальный предмет нельзя продавать")
         q.execute("SELECT 1 FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
         if q.fetchone(): raise HTTPException(409,"Подарок заблокирован: заявка на вывод рассматривается")
         amount=int(item["virtual_value"])
@@ -771,11 +773,13 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
 def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header(None)):
     u=current_user(authorization); ensure_user(u); uid=int(u["id"])
     with db() as c,c.cursor() as q:
-        q.execute("""SELECT i.id,i.gift_id,g.name,u.username,u.first_name
+        q.execute("""SELECT i.id,i.gift_id,i.withdrawable,g.name,u.username,u.first_name
           FROM inventory i JOIN gifts g ON g.id=i.gift_id JOIN users u ON u.tg_id=i.tg_id
           WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
         if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
+        if not item["withdrawable"]:
+            raise HTTPException(400,"Этот виртуальный предмет нельзя выводить")
         q.execute("""INSERT INTO gift_withdrawals(inventory_id,tg_id,gift_id)
           VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",(inventory_id,uid,item["gift_id"]))
         created=q.fetchone()
