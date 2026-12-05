@@ -89,3 +89,12 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .maintenance-window h2{margin:12px 0;font-size:23px}
 .maintenance-window p{color:#b8a9c5;font-size:13px;line-height:1.6}
 .maintenance-time{margin-top:18px;padding:12px;border:1px solid #49335d;border-radius:11px;background:#170f21;color:#d9c1ef;font-size:11px}
+
+.case-batch-controls{display:flex;align-items:end;justify-content:space-between;gap:12px;margin:14px 0;padding:12px;border:1px solid #49335d;border-radius:12px;background:#170f21}
+.case-batch-controls label{display:flex;flex-direction:column;gap:7px;color:#b8a9c5;font-size:11px}
+.case-batch-controls select{min-width:120px;padding:10px;border:1px solid #49335d;border-radius:9px;background:#21152d;color:#fff;font:inherit}
+.case-batch-controls>small{color:#d9c1ef;font-size:11px}
+.batch-result-list{display:grid;gap:7px;margin:12px 0;text-align:left}
+.batch-result-list>div{display:flex;justify-content:space-between;gap:10px;padding:9px 11px;border:1px solid #49335d;border-radius:9px;background:#170f21;font-size:12px}
+.batch-result-list b{color:#c5a0e8}
+.maintenance-stop{border-color:#68b99a;background:linear-gradient(110deg,#276b54,#174333)}
