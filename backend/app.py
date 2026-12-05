@@ -1489,17 +1489,18 @@ def add_app_notice(q, tg_id, kind, title, body=""):
 def update_mission_progress(q, tg_id, metric, amount=1):
     if int(amount or 0) <= 0:
         return
-    q.execute("SELECT id FROM missions WHERE active=TRUE AND metric=%s",(metric,))
-    mission_ids=[int(x["id"]) for x in q.fetchall()]
-    for mission_id in mission_ids:
+    q.execute("SELECT id,target FROM missions WHERE active=TRUE AND metric=%s",(metric,))
+    missions_to_update=q.fetchall()
+    for mission in missions_to_update:
+        mission_id=int(mission["id"])
+        target=int(mission["target"])
         q.execute("""INSERT INTO mission_progress(tg_id,mission_id,period_start,progress)
           SELECT %s,m.id,CASE WHEN m.period='daily' THEN CURRENT_DATE ELSE date_trunc('week',CURRENT_DATE)::date END,%s
           FROM missions m WHERE m.id=%s AND m.active=TRUE
           ON CONFLICT(tg_id,mission_id,period_start) DO UPDATE
-          SET progress=LEAST(mission_progress.progress+EXCLUDED.progress,
-              (SELECT target FROM missions WHERE id=EXCLUDED.mission_id)),
+          SET progress=LEAST(mission_progress.progress+EXCLUDED.progress,%s),
               updated_at=NOW()
-          WHERE mission_progress.claimed=FALSE""",(tg_id,int(amount),mission_id))
+          WHERE mission_progress.claimed=FALSE""",(tg_id,int(amount),mission_id,target))
 
 class AlaskaIdInput(BaseModel):
     alaska_id: str = Field(min_length=4,max_length=24,pattern=r"^[A-Za-z0-9_]{4,24}$")
