@@ -514,3 +514,25 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .messenger-top .messenger-person.messenger-profile-link small{color:#a99ab8;font-size:9px}
 .chat-bubble-author .chat-author-profile{padding:0;border:0;background:transparent;color:#d9b8ff;font:inherit;font-weight:800;font-size:inherit;cursor:pointer;text-decoration:underline;text-decoration-color:#775493;text-underline-offset:3px}
 .chat-bubble-author .chat-author-profile:hover{color:#fff}
+
+/* Mobile navigation restored: primary tabs across the top, extra sections overlay the app */
+@media(max-width:899px){
+ .shell{padding:82px 9px 24px!important}
+ .shell>nav.app-nav{position:fixed!important;top:7px!important;left:7px!important;right:7px!important;bottom:auto!important;transform:none!important;width:auto!important;height:auto!important;max-height:none!important;display:block!important;z-index:900!important;margin:0!important;padding:6px!important;border-radius:15px!important;background:rgba(18,13,27,.98)!important;border:1px solid #49345d!important;box-shadow:0 10px 32px #000b!important;overflow:visible!important}
+ .shell>nav.app-nav .nav-primary{width:100%!important;height:auto!important;max-height:none!important;display:flex!important;flex-direction:row!important;align-items:stretch!important;justify-content:space-between!important;gap:4px!important;overflow-x:auto!important;overflow-y:hidden!important;scrollbar-width:none!important}
+ .shell>nav.app-nav .nav-primary::-webkit-scrollbar{display:none}
+ .shell>nav.app-nav .nav-primary>button{flex:1 0 48px!important;width:auto!important;min-width:48px!important;min-height:54px!important;height:auto!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;gap:4px!important;padding:5px 3px!important;border-radius:10px!important;font-size:8px!important;line-height:1.1!important;white-space:normal!important}
+ .shell>nav.app-nav .nav-primary>button svg{width:17px!important;height:17px!important}
+ .shell>nav.app-nav .nav-primary>button span{display:block!important;text-align:center!important;white-space:normal!important;overflow-wrap:anywhere!important}
+ .shell>nav.app-nav .nav-primary>.nav-more{flex:0 0 48px!important;min-width:48px!important;margin:0!important;border:1px solid #49345d!important;border-radius:10px!important;color:#d9b8ff!important}
+ .shell>nav.app-nav .nav-drawer{position:fixed!important;top:70px!important;right:9px!important;left:auto!important;bottom:auto!important;transform:none!important;width:min(280px,calc(100vw - 18px))!important;max-height:calc(100dvh - 82px)!important;overflow-y:auto!important;z-index:902!important;padding:12px!important;border-radius:15px!important;background:rgba(19,13,28,.99)!important;border:1px solid #65447f!important;box-shadow:0 18px 55px #000e!important}
+ .shell>nav.app-nav .nav-scrim{position:fixed!important;inset:0!important;z-index:901!important;background:#05030a88!important;cursor:default!important}
+}
+@media(max-width:480px){
+ .shell{padding:76px 8px 20px!important}
+ .shell>nav.app-nav{top:5px!important;left:5px!important;right:5px!important;padding:5px!important}
+ .shell>nav.app-nav .nav-primary>button{min-height:49px!important;min-width:43px!important;font-size:7px!important}
+ .shell>nav.app-nav .nav-primary>button svg{width:16px!important;height:16px!important}
+ .shell>nav.app-nav .nav-primary>.nav-more{flex-basis:43px!important;min-width:43px!important}
+ .shell>nav.app-nav .nav-drawer{top:64px!important;right:6px!important;width:min(260px,calc(100vw - 12px))!important;max-height:calc(100dvh - 72px)!important}
+}
