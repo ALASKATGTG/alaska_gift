@@ -210,6 +210,12 @@ def init_db():
                   ("Подписка на канал","Подпишись на Telegram-канал ALASKA и подтверди подписку",
                    15, "https://t.me/alaskatgkk", TELEGRAM_CHANNEL or "@alaskatgkk"))
         q.execute("UPDATE tasks SET reward=5 WHERE kind='daily'")
+        # Ручное задание: реакции в канале, подтверждение пользователя без автопроверки.
+        q.execute("""INSERT INTO tasks(title,description,reward,kind,url)
+                     SELECT %s,%s,5,%s,%s
+                     WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE kind=%s)""",
+                  ("Поставить реакции в канале","Поставь реакции на публикации канала ALASKA. Выполнение не проверяется автоматически — после этого подтверди задание.",
+                   "reaction_manual","https://t.me/alaskatgkk","reaction_manual"))
     print("Database initialized")
 
 @app.on_event("startup")
