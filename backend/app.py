@@ -290,6 +290,12 @@ def init_db():
           milestone INTEGER NOT NULL, claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY(tg_id,season_id,milestone)
         );
+        CREATE TABLE IF NOT EXISTS custom_achievements(
+          id BIGSERIAL PRIMARY KEY, achievement_key TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+          reward_exp INTEGER NOT NULL DEFAULT 500, active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         CREATE TABLE IF NOT EXISTS collection_set_claims(
           tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
           rarity TEXT NOT NULL, claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -1692,8 +1698,10 @@ def list_achievements(authorization: Optional[str]=Header(None)):
     with db() as c,c.cursor() as q:
         q.execute("SELECT achievement_key,reward,unlocked_at FROM user_achievements WHERE tg_id=%s ORDER BY unlocked_at DESC",(uid,))
         rows=q.fetchall()
+        q.execute("SELECT achievement_key,title FROM custom_achievements WHERE active=TRUE")
+        custom_titles={x["achievement_key"]:x["title"] for x in q.fetchall()}
     titles={"first_case":"Первый кейс","cases_10_exp":"10 открытий","cases_50_exp":"50 открытий","cases_100_exp":"100 открытий","cases_500_exp":"500 открытий","friend_1":"Первый друг","friends_10":"10 друзей","friends_50":"50 друзей","gifts_10":"10 подарков в коллекции","gifts_50":"50 подарков в коллекции","gifts_100":"100 подарков в коллекции","level_5":"Уровень 5","level_10":"Уровень 10","level_25":"Уровень 25","level_50":"Уровень 50"}
-    return {"achievements":[{"key":x["achievement_key"],"title":titles.get(x["achievement_key"],x["achievement_key"]),"reward":x["reward"],"unlocked_at":x["unlocked_at"]} for x in rows]}
+    return {"achievements":[{"key":x["achievement_key"],"title":custom_titles.get(x["achievement_key"],titles.get(x["achievement_key"],x["achievement_key"])),"reward":x["reward"],"unlocked_at":x["unlocked_at"]} for x in rows]}
 
 @app.get("/api/collection")
 def get_collection(authorization: Optional[str]=Header(None)):
@@ -1897,3 +1905,40 @@ def admin_grant_cosmetic(user_id:int,cosmetic_id:int,authorization: Optional[str
         q.execute("INSERT INTO user_cosmetics(tg_id,cosmetic_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(user_id,cosmetic_id))
         add_app_notice(q,user_id,"cosmetic_granted","Новое оформление профиля",f"Администратор выдал: {item['title']}.")
     return {"ok":True,"title":item["title"],"kind":item["kind"]}
+
+
+@app.get("/api/admin/achievements")
+def admin_list_achievements(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,achievement_key,title,description,reward_exp,active FROM custom_achievements ORDER BY id DESC")
+        rows=q.fetchall()
+    return {"achievements":rows}
+
+@app.post("/api/admin/achievements")
+def admin_create_achievement(body:dict,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    title=str(body.get("title") or "").strip(); description=str(body.get("description") or "").strip()
+    if len(title)<2 or len(title)>64 or len(description)>240: raise HTTPException(400,"Проверь название и описание достижения")
+    key="custom_"+secrets.token_hex(5)
+    with db() as c,c.cursor() as q:
+        q.execute("INSERT INTO custom_achievements(achievement_key,title,description,reward_exp) VALUES(%s,%s,%s,500) RETURNING id,achievement_key,title,description,reward_exp,active",(key,title,description))
+        item=q.fetchone()
+    return {"ok":True,"achievement":item}
+
+@app.post("/api/admin/users/{user_id}/achievements/{achievement_id}")
+def admin_grant_achievement(user_id:int,achievement_id:int,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT achievement_key,title,reward_exp FROM custom_achievements WHERE id=%s AND active=TRUE",(achievement_id,)); item=q.fetchone()
+        if not item: raise HTTPException(404,"Достижение не найдено")
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(user_id,))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь не найден")
+        q.execute("INSERT INTO user_achievements(tg_id,achievement_key,reward) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING achievement_key",(user_id,item["achievement_key"],item["reward_exp"]))
+        if not q.fetchone(): raise HTTPException(409,"Это достижение уже есть у пользователя")
+        q.execute("UPDATE users SET total_exp=total_exp+%s WHERE tg_id=%s",(item["reward_exp"],user_id))
+        add_app_notice(q,user_id,"achievement","Новое достижение",f"Получено достижение «{item['title']}» · +{item['reward_exp']} EXP.")
+    return {"ok":True,"title":item["title"],"reward_exp":item["reward_exp"]}
