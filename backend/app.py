@@ -750,6 +750,43 @@ def upgrade_inventory_gift(inventory_id:int, body:dict, authorization:Optional[s
             "message":"Апгрейд успешен!" if success else "Неудача. Исходный подарок сгорел."}
 
 
+@app.post("/api/inventory/sell-selected")
+def sell_selected_inventory_gifts(body: dict, authorization: Optional[str] = Header(None)):
+    u = current_user(authorization); ensure_user(u); uid = int(u["id"])
+    raw_ids = body.get("inventory_ids", [])
+    if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 100:
+        raise HTTPException(400, "Выбери от 1 до 100 предметов")
+    try:
+        ids = sorted(set(int(x) for x in raw_ids))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Некорректный список предметов")
+    if len(ids) != len(raw_ids) or any(x <= 0 for x in ids):
+        raise HTTPException(400, "В списке есть повторяющиеся или некорректные предметы")
+    with db() as c, c.cursor() as q:
+        q.execute("""SELECT i.id,g.name,g.virtual_value,i.withdrawable,
+          EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
+          FROM inventory i JOIN gifts g ON g.id=i.gift_id
+          WHERE i.id = ANY(%s) AND i.tg_id=%s AND i.status='active' AND g.active=TRUE
+          FOR UPDATE OF i""", (ids, uid))
+        items = q.fetchall()
+        if len(items) != len(ids):
+            raise HTTPException(409, "Некоторые предметы уже недоступны. Обнови инвентарь.")
+        if any(not item["withdrawable"] for item in items):
+            raise HTTPException(400, "Некоторые выбранные предметы нельзя продавать")
+        if any(item["withdrawal_pending"] for item in items):
+            raise HTTPException(409, "Среди выбранных предметов есть предмет с ожидающей заявкой")
+        total = sum(max(0, int(item["virtual_value"])) for item in items)
+        if total <= 0:
+            raise HTTPException(400, "У выбранных предметов нет стоимости для продажи")
+        q.execute("UPDATE inventory SET status='sold' WHERE id = ANY(%s) AND tg_id=%s AND status='active'", (ids, uid))
+        q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s", (total, uid))
+        q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
+                  (uid, total, "Продажа нескольких виртуальных подарков (" + str(len(items)) + " шт.)"))
+        q.execute("SELECT balance FROM users WHERE tg_id=%s", (uid,))
+        balance = q.fetchone()["balance"]
+    return {"ok": True, "sold_count": len(items), "sold_for": total, "balance": balance}
+
+
 @app.post("/api/inventory/{inventory_id}/sell")
 def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(None)):
     u=current_user(authorization); ensure_user(u); uid=int(u["id"])
