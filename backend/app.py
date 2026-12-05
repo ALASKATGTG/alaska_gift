@@ -93,10 +93,11 @@ def init_db():
             q.execute("INSERT INTO tasks(title,description,reward,kind,url,channel) VALUES(%s,%s,%s,%s,%s,%s)",
                       ("Подписка на канал","Подпишись на наш Telegram-канал",100,"channel","https://t.me/alaskatgkk","@alaskatgkk"))
         # Обновляем существующее задание подписки, если оно уже было создано ранее.
-        q.execute("""UPDATE tasks SET title=%s, description=%s, url=%s, channel=%s
+        q.execute("""UPDATE tasks SET title=%s, description=%s, reward=%s, url=%s, channel=%s
                      WHERE kind='channel'""",
                   ("Подписка на канал","Подпишись на Telegram-канал ALASKA и подтверди подписку",
-                   "https://t.me/alaskatgkk", TELEGRAM_CHANNEL or "@alaskatgkk"))
+                   15, "https://t.me/alaskatgkk", TELEGRAM_CHANNEL or "@alaskatgkk"))
+        q.execute("UPDATE tasks SET reward=5 WHERE kind='daily'")
     print("Database initialized")
 
 @app.on_event("startup")
