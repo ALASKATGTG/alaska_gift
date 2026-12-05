@@ -400,7 +400,7 @@ def maintenance_state():
         q.execute("SELECT value FROM app_settings WHERE key='maintenance_until'")
         row=q.fetchone()
         value=(row or {}).get("value") or ""
-        q.execute("SELECT CASE WHEN %s<>'' AND %s::timestamptz>NOW() THEN TRUE ELSE FALSE END AS active", (value,value))
+        q.execute("SELECT COALESCE(NULLIF(%s,'')::timestamptz>NOW(),FALSE) AS active", (value,))
         active=q.fetchone()["active"]
     return {"active": bool(active), "until": value if active else None}
 
