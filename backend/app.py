@@ -202,6 +202,9 @@ def init_db():
           processed_at TIMESTAMPTZ,
           processed_by BIGINT
         );
+        ALTER TABLE gift_withdrawals ADD COLUMN IF NOT EXISTS requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+        ALTER TABLE gift_withdrawals ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ;
+        ALTER TABLE gift_withdrawals ADD COLUMN IF NOT EXISTS processed_by BIGINT;
         CREATE UNIQUE INDEX IF NOT EXISTS one_pending_withdrawal_per_item
           ON gift_withdrawals(inventory_id) WHERE status='pending';
         CREATE TABLE IF NOT EXISTS tasks(
