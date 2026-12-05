@@ -471,7 +471,7 @@ def init_db():
           ("Instant Ramen","🍜"),("Lol Pop","🍭"),("Swag Bag","🛍️"),
           ("Pool Float","🛟"),("Happy Brownie","🍫"),("Ice Cream","🍦"),
           ("Restless Jar","🫙"),("Fresh Socks","🧦"),("Clover Pin","🍀"),
-          ("Faith Amulet","🧿"),("Whip Cupcake","🧁"),("Light Sword","⚔️"),
+          ("Faith Amulet","🧿"),("Whip Cupcake","🧁"),("Light Sword","⚔️"),("Plush Pepe","🐸"),
           ("Victory Medal","🏅"),("Pet Snake","🐍"),("Candy Cane","🍬"),
           ("Spiced Wine","🍷"),("Lush Bouquet","💐"),("Timeless Book","📖"),("ALASKA PREMIUM · 3 месяца","💜"),("ALASKA PREMIUM · 6 месяцев","💎"),("ALASKA PREMIUM · 12 месяцев","👑")
         ]
@@ -487,6 +487,9 @@ def init_db():
                 q.execute("""INSERT INTO gifts(name,emoji,rarity,virtual_value,collectible)
                              VALUES(%s,%s,'collectible',0,TRUE) RETURNING id""",(name,emoji))
                 collectible_ids[name] = q.fetchone()["id"]
+
+        # Plush Pepe добавлен отдельно от кейсов; фиксированная стоимость по запросу.
+        q.execute("UPDATE gifts SET virtual_value=3000000,rarity='collectible',collectible=TRUE,active=TRUE WHERE name='Plush Pepe'")
 
         # Виртуальный кейс ALASKA PREMIUM: три коллекционных предмета с равными шансами.
         premium_names = ["ALASKA PREMIUM · 3 месяца", "ALASKA PREMIUM · 6 месяцев", "ALASKA PREMIUM · 12 месяцев"]
