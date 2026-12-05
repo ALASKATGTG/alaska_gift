@@ -52,6 +52,18 @@ def init_db():
           id BIGSERIAL PRIMARY KEY, tg_id BIGINT REFERENCES users(tg_id),
           gift_id BIGINT REFERENCES gifts(id), acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        CREATE TABLE IF NOT EXISTS gift_withdrawals(
+          id BIGSERIAL PRIMARY KEY,
+          inventory_id BIGINT NOT NULL REFERENCES inventory(id),
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id),
+          gift_id BIGINT NOT NULL REFERENCES gifts(id),
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','completed','rejected')),
+          requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          processed_at TIMESTAMPTZ,
+          processed_by BIGINT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS one_pending_withdrawal_per_item
+          ON gift_withdrawals(inventory_id) WHERE status='pending';
         CREATE TABLE IF NOT EXISTS tasks(
           id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
           reward BIGINT NOT NULL CHECK(reward > 0), kind TEXT NOT NULL DEFAULT 'manual',
@@ -153,7 +165,8 @@ def bootstrap(authorization: Optional[str]=Header(None)):
           LEFT JOIN daily_task_claims dc ON dc.task_id=t.id AND dc.tg_id=%s AND dc.claim_date=CURRENT_DATE AND t.kind='daily'
           WHERE t.active=TRUE ORDER BY t.id""",(uid,uid))
         tasks=q.fetchall()
-        q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,i.acquired_at
+        q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,i.acquired_at,
+          EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
           FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
         inventory=q.fetchall()
         q.execute("SELECT COUNT(*) AS n FROM inventory WHERE tg_id=%s",(uid,)); gift_count=q.fetchone()["n"]
@@ -181,9 +194,10 @@ def open_case(case_id:int, authorization: Optional[str]=Header(None)):
         q.execute("UPDATE users SET balance=balance-%s,cases_opened=cases_opened+1,best_gift_value=GREATEST(best_gift_value,%s) WHERE tg_id=%s",
                   (case["price"],gift["virtual_value"],uid))
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,-case["price"],"Открытие кейса"))
-        q.execute("INSERT INTO inventory(tg_id,gift_id) VALUES(%s,%s)",(uid,gift["id"]))
+        q.execute("INSERT INTO inventory(tg_id,gift_id) VALUES(%s,%s) RETURNING id",(uid,gift["id"]))
+        inventory_id=q.fetchone()["id"]
         q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,%s,'gift')",(uid,case_id,gift["id"]))
-    return {"ok":True,"gift":{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},"balance":balance-case["price"]}
+    return {"ok":True,"gift":{**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},"inventory_id":inventory_id},"balance":balance-case["price"]}
 
 @app.post("/api/tasks/{task_id}/claim")
 def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
@@ -210,6 +224,79 @@ def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,task["reward"],"Задание: "+task["title"]))
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,)); balance=q.fetchone()["balance"]
     return {"ok":True,"reward":task["reward"],"balance":balance}
+
+@app.post("/api/inventory/{inventory_id}/sell")
+def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); ensure_user(u); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT i.id,g.name,g.virtual_value FROM inventory i JOIN gifts g ON g.id=i.gift_id
+          WHERE i.id=%s AND i.tg_id=%s FOR UPDATE OF i""",(inventory_id,uid))
+        item=q.fetchone()
+        if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
+        q.execute("SELECT 1 FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
+        if q.fetchone(): raise HTTPException(409,"Подарок заблокирован: заявка на вывод рассматривается")
+        amount=int(item["virtual_value"])
+        q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(amount,uid))
+        q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,amount,"Продажа подарка: "+item["name"]))
+        q.execute("DELETE FROM inventory WHERE id=%s",(inventory_id,))
+        q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,)); balance=q.fetchone()["balance"]
+    return {"ok":True,"sold_for":amount,"balance":balance}
+
+@app.post("/api/inventory/{inventory_id}/withdraw")
+def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); ensure_user(u); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT i.id,i.gift_id,g.name FROM inventory i JOIN gifts g ON g.id=i.gift_id
+          WHERE i.id=%s AND i.tg_id=%s FOR UPDATE OF i""",(inventory_id,uid))
+        item=q.fetchone()
+        if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
+        q.execute("""INSERT INTO gift_withdrawals(inventory_id,tg_id,gift_id)
+          VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",(inventory_id,uid,item["gift_id"]))
+        created=q.fetchone()
+        if not created: raise HTTPException(409,"Заявка на этот подарок уже ожидает рассмотрения")
+    return {"ok":True,"request_id":created["id"],"status":"pending","message":"Заявка отправлена администратору"}
+
+@app.get("/api/admin/withdrawals")
+def admin_withdrawals(authorization:Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT w.id,w.inventory_id,w.tg_id,w.gift_id,w.status,w.requested_at,
+          w.processed_at,w.processed_by,g.name AS gift_name,g.emoji,
+          u.username,u.first_name
+          FROM gift_withdrawals w JOIN gifts g ON g.id=w.gift_id
+          JOIN users u ON u.tg_id=w.tg_id
+          ORDER BY CASE WHEN w.status='pending' THEN 0 ELSE 1 END,w.requested_at DESC LIMIT 300""")
+        return {"withdrawals":q.fetchall()}
+
+@app.post("/api/admin/withdrawals/{request_id}/complete")
+def complete_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT id,inventory_id,tg_id,status FROM gift_withdrawals
+          WHERE id=%s FOR UPDATE""",(request_id,))
+        req=q.fetchone()
+        if not req: raise HTTPException(404,"Заявка не найдена")
+        if req["status"]!="pending": raise HTTPException(409,"Заявка уже обработана")
+        q.execute("DELETE FROM inventory WHERE id=%s AND tg_id=%s",(req["inventory_id"],req["tg_id"]))
+        if q.rowcount!=1: raise HTTPException(409,"Предмет уже отсутствует в инвентаре")
+        q.execute("""UPDATE gift_withdrawals SET status='completed',processed_at=NOW(),processed_by=%s
+          WHERE id=%s""",(admin,request_id))
+    return {"ok":True,"status":"completed"}
+
+@app.post("/api/admin/withdrawals/{request_id}/reject")
+def reject_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,status FROM gift_withdrawals WHERE id=%s FOR UPDATE",(request_id,))
+        req=q.fetchone()
+        if not req: raise HTTPException(404,"Заявка не найдена")
+        if req["status"]!="pending": raise HTTPException(409,"Заявка уже обработана")
+        q.execute("""UPDATE gift_withdrawals SET status='rejected',processed_at=NOW(),processed_by=%s
+          WHERE id=%s""",(admin,request_id))
+    return {"ok":True,"status":"rejected"}
 
 class BalanceChange(BaseModel):
     user_id:int
