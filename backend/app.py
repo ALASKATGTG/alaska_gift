@@ -48,6 +48,10 @@ def init_db():
           gift_id BIGINT REFERENCES gifts(id) ON DELETE CASCADE,
           weight INTEGER NOT NULL CHECK(weight > 0), PRIMARY KEY(case_id,gift_id)
         );
+        ALTER TABLE case_rewards DROP CONSTRAINT IF EXISTS case_rewards_pkey;
+        ALTER TABLE case_rewards ALTER COLUMN gift_id DROP NOT NULL;
+        ALTER TABLE case_rewards ADD COLUMN IF NOT EXISTS id BIGSERIAL;
+        CREATE UNIQUE INDEX IF NOT EXISTS case_rewards_id_unique ON case_rewards(id);
         ALTER TABLE case_rewards ADD COLUMN IF NOT EXISTS reward_type TEXT NOT NULL DEFAULT 'gift';
         ALTER TABLE case_rewards ADD COLUMN IF NOT EXISTS reward_amount BIGINT NOT NULL DEFAULT 0;
         CREATE TABLE IF NOT EXISTS inventory(
