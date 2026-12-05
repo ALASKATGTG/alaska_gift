@@ -202,3 +202,15 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .upgrade-disabled-card>div{font-size:42px;margin-bottom:10px}
 .upgrade-disabled-card h3{margin:0 0 8px;color:#f0e2ff;font-size:17px}
 .upgrade-disabled-card p{max-width:330px;margin:0 auto;color:#b8a9c5;font-size:11px;line-height:1.6}
+
+/* Multi-select virtual inventory sale */
+.inventory-bulk-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0;padding:13px;border:1px solid #76519c;border-radius:13px;background:linear-gradient(120deg,#241632,#171020)}
+.inventory-bulk-bar>div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.inventory-bulk-bar b{font-size:11px;color:#f0e2ff}
+.inventory-bulk-bar small{font-size:9px;color:#b8a9c5}
+.inventory-bulk-bar button{padding:10px 12px;border:0;border-radius:10px;background:linear-gradient(110deg,#a65aff,#7640bd);color:#fff;font:inherit;font-size:10px;font-weight:800;white-space:nowrap}
+.inventory-bulk-bar button:disabled{opacity:.4;cursor:not-allowed}
+.gift-card.selected-for-sale{border-color:#b77be8;box-shadow:0 0 0 1px #b77be855,0 8px 25px #a65aff18}
+.inventory-select{display:flex;align-items:center;justify-content:center;gap:7px;margin:7px 0;color:#d9c1ef;font-size:10px;cursor:pointer}
+.inventory-select input{width:16px;height:16px;accent-color:#a65aff}
+@media(max-width:390px){.inventory-bulk-bar{align-items:stretch;flex-direction:column}.inventory-bulk-bar button{width:100%}}
