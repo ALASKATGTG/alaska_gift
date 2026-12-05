@@ -175,6 +175,7 @@ def init_db():
         );
         ALTER TABLE inventory ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
         ALTER TABLE inventory ADD COLUMN IF NOT EXISTS withdrawable BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE inventory ADD COLUMN IF NOT EXISTS sold_at TIMESTAMPTZ;
         ALTER TABLE inventory DROP CONSTRAINT IF EXISTS inventory_status_check;
         ALTER TABLE inventory ADD CONSTRAINT inventory_status_check CHECK(status IN ('active','sold','withdrawn','burned','upgraded','admin_removed'));
         CREATE TABLE IF NOT EXISTS admin_inventory_actions(
@@ -1172,7 +1173,7 @@ def sell_selected_inventory_gifts(body: dict, authorization: Optional[str] = Hea
         total = sum(max(0, int(item["virtual_value"])) for item in items)
         if total <= 0:
             raise HTTPException(400, "У выбранных предметов нет стоимости для продажи")
-        q.execute("UPDATE inventory SET status='sold' WHERE id = ANY(%s) AND tg_id=%s AND status='active'", (ids, uid))
+        q.execute("UPDATE inventory SET status='sold',sold_at=NOW() WHERE id = ANY(%s) AND tg_id=%s AND status='active'", (ids, uid))
         q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s", (total, uid))
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
                   (uid, total, "Продажа нескольких виртуальных подарков (" + str(len(items)) + " шт.)"))
@@ -1196,7 +1197,7 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
         amount=int(item["virtual_value"])
         q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(amount,uid))
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,amount,"Продажа подарка: "+item["name"]))
-        q.execute("UPDATE inventory SET status='sold' WHERE id=%s",(inventory_id,))
+        q.execute("UPDATE inventory SET status='sold',sold_at=NOW() WHERE id=%s",(inventory_id,))
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,)); balance=q.fetchone()["balance"]
     return {"ok":True,"sold_for":amount,"balance":balance}
 
@@ -1244,7 +1245,7 @@ def complete_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(
         req=q.fetchone()
         if not req: raise HTTPException(404,"Заявка не найдена")
         if req["status"]!="pending": raise HTTPException(409,"Заявка уже обработана")
-        q.execute("UPDATE inventory SET status='withdrawn' WHERE id=%s AND tg_id=%s AND status='active'",(req["inventory_id"],req["tg_id"]))
+        q.execute("UPDATE inventory SET status='withdrawn',sold_at=NOW() WHERE id=%s AND tg_id=%s AND status='active'",(req["inventory_id"],req["tg_id"]))
         if q.rowcount!=1: raise HTTPException(409,"Предмет уже отсутствует в инвентаре")
         q.execute("""UPDATE gift_withdrawals SET status='completed',processed_at=NOW(),processed_by=%s
           WHERE id=%s""",(admin,request_id))
@@ -1292,7 +1293,7 @@ def bot_complete_withdrawal(request_id: int, body: BotWithdrawalAction, x_bot_to
         req=q.fetchone()
         if not req: raise HTTPException(404, "Заявка не найдена")
         if req["status"]!="pending": raise HTTPException(409, "Заявка уже обработана")
-        q.execute("""UPDATE inventory SET status='withdrawn'
+        q.execute("""UPDATE inventory SET status='withdrawn',sold_at=NOW()
                      WHERE id=%s AND tg_id=%s AND status='active'""", (req["inventory_id"],req["tg_id"]))
         if q.rowcount!=1: raise HTTPException(409, "Предмет уже отсутствует в инвентаре")
         q.execute("""UPDATE gift_withdrawals SET status='completed',processed_at=NOW(),processed_by=%s
@@ -2529,7 +2530,7 @@ def admin_grant_achievement(user_id:int,achievement_id:int,authorization: Option
 @app.get("/api/profile/history")
 def profile_history(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); uid=int(u["id"])
-    with db() as c,c.cursor() as q:
+    with db() as c,cursor() as q:
         q.execute("""SELECT ch.id,ch.result,ch.created_at,cs.name AS case_name,g.name AS gift_name,g.emoji
                      FROM case_history ch LEFT JOIN cases cs ON cs.id=ch.case_id
                      LEFT JOIN gifts g ON g.id=ch.gift_id
@@ -2541,7 +2542,29 @@ def profile_history(authorization: Optional[str]=Header(None)):
                      JOIN gifts src ON src.id=h.source_gift_id JOIN gifts dst ON dst.id=h.target_gift_id
                      WHERE h.tg_id=%s ORDER BY h.created_at DESC LIMIT 20""",(uid,))
         upgrades=q.fetchall()
-    return {"cases":cases,"upgrades":upgrades}
+        q.execute("""SELECT i.id, i.status, COALESCE(i.sold_at,i.acquired_at) AS event_at,
+                            g.name AS gift_name,g.emoji
+                     FROM inventory i JOIN gifts g ON g.id=i.gift_id
+                     WHERE i.tg_id=%s AND i.status IN ('sold','withdrawn')
+                     ORDER BY COALESCE(i.sold_at,i.acquired_at) DESC LIMIT 50""",(uid,))
+        sold_or_withdrawn=q.fetchall()
+        q.execute("""SELECT w.id,w.inventory_id,w.status,w.requested_at,w.processed_at,
+                            COALESCE(w.processed_at,w.requested_at) AS event_at,
+                            g.name AS gift_name,g.emoji
+                     FROM gift_withdrawals w JOIN gifts g ON g.id=w.gift_id
+                     WHERE w.tg_id=%s
+                     ORDER BY COALESCE(w.processed_at,w.requested_at) DESC LIMIT 50""",(uid,))
+        withdrawals=q.fetchall()
+    gift_events=[]
+    for item in sold_or_withdrawn:
+        gift_events.append({"id":"inventory-"+str(item["id"]),"gift_name":item["gift_name"],"emoji":item["emoji"],
+                            "status":"sold" if item["status"]=="sold" else "completed","created_at":item["event_at"]})
+    for item in withdrawals:
+        gift_events.append({"id":"withdrawal-"+str(item["id"]),"gift_name":item["gift_name"],"emoji":item["emoji"],
+                            "status":item["status"],"created_at":item["event_at"]})
+    gift_events.sort(key=lambda x:x["created_at"],reverse=True)
+    return {"cases":cases,"upgrades":upgrades,"gift_events":gift_events[:80]}
+
 
 @app.on_event("startup")
 def init_chat_db():
