@@ -475,7 +475,7 @@ def open_case(case_id:int, authorization: Optional[str]=Header(None)):
             q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
             new_balance=q.fetchone()["balance"]
             result={**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},
-                    "inventory_id":inventory_id,"balance":new_balance,"type":"gift"}
+                    "inventory_id":inventory_id,"balance":new_balance,"type":"gift","withdrawable":can_withdraw}
         # Разовая награда за 100 открытий: начисляется автоматически и защищена уникальным ключом.
         q.execute("SELECT cases_opened FROM users WHERE tg_id=%s",(uid,))
         total_opens=q.fetchone()["cases_opened"]
