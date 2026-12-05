@@ -236,36 +236,61 @@ async def withdrawal_callback(callback: CallbackQuery):
     decision = parts[1]
     endpoint = "complete" if decision == "complete" else "reject"
     if not API_URL or not TOKEN:
-        await callback.answer("Сервер не настроен.", show_alert=True)
+        await callback.answer("Сервер не настроен: проверь API_URL и BOT_TOKEN.", show_alert=True)
         return
+
+    # Acknowledge the button immediately so Telegram does not time out
+    # while the API updates the database.
+    await callback.answer("Заявка обрабатывается…")
     try:
         def process_request():
             payload = json.dumps({"admin_id": callback.from_user.id}).encode("utf-8")
             request = urllib.request.Request(
                 f"{API_URL}/api/bot/withdrawals/{parts[2]}/{endpoint}",
                 data=payload,
-                headers={"Content-Type": "application/json", "X-Bot-Token": TOKEN},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Bot-Token": TOKEN,
+                    "Accept": "application/json",
+                },
                 method="POST",
             )
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return json.loads(response.read().decode("utf-8"))
+            with urllib.request.urlopen(request, timeout=20) as response:
+                raw = response.read().decode("utf-8")
+                parsed = json.loads(raw) if raw else {}
+                if not parsed.get("ok"):
+                    raise RuntimeError(parsed.get("detail") or "Сервер не подтвердил обработку заявки.")
+                return parsed
+
         result = await asyncio.to_thread(process_request)
-        status_text = "Заявка одобрена в демо-режиме. Ничего не отправлялось." if decision == "complete" else "Демо-заявка отклонена. Подарок остался у игрока."
-        await callback.answer(status_text, show_alert=True)
-        try:
-            await callback.message.edit_text(
-                (callback.message.text or "") + "\n\n" + ("✅ ОДОБРЕНО · ДЕМО" if decision == "complete" else "❌ ОТКЛОНЕНО"),
-                reply_markup=None,
-                parse_mode="HTML",
-            )
-        except Exception as exc:
-            print("Could not update demo request message:", exc)
+        if callback.message:
+            try:
+                old_text = callback.message.text or callback.message.caption or ""
+                suffix = "✅ ОДОБРЕНО · ДЕМО" if decision == "complete" else "❌ ОТКЛОНЕНО"
+                await callback.message.edit_text(
+                    old_text + "\\n\\n" + suffix,
+                    reply_markup=None,
+                    parse_mode="HTML",
+                )
+            except Exception as edit_error:
+                print("Could not update demo request message:", edit_error)
+        print(f"Demo withdrawal {parts[2]} processed: {result}")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        await callback.answer(detail[:180] or "Не удалось обработать заявку.", show_alert=True)
+        try:
+            parsed = json.loads(detail)
+            detail = str(parsed.get("detail") or parsed.get("message") or detail)
+        except Exception:
+            pass
+        error_text = f"Ошибка API ({exc.code}): {detail[:700]}"
+        print("Demo withdrawal API error:", error_text)
+        if callback.message:
+            await callback.message.answer("⚠️ " + error_text)
     except Exception as exc:
-        print("Demo withdrawal action failed:", exc)
-        await callback.answer("Не удалось связаться с сервером.", show_alert=True)
+        error_text = f"Не удалось обработать заявку: {type(exc).__name__}: {exc}"
+        print("Demo withdrawal action failed:", error_text)
+        if callback.message:
+            await callback.message.answer("⚠️ " + error_text[:900])
 
 
 async def main():
