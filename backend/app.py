@@ -1,4 +1,4 @@
-import os, json, hmac, hashlib, urllib.parse, urllib.request, re, html
+import os, json, hmac, hashlib, urllib.parse, urllib.request, re, html, secrets
 from dotenv import load_dotenv
 load_dotenv()
 from datetime import datetime, timezone, date
@@ -117,6 +117,15 @@ def init_db():
         );
         ALTER TABLE inventory ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
         ALTER TABLE inventory ADD COLUMN IF NOT EXISTS withdrawable BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE inventory DROP CONSTRAINT IF EXISTS inventory_status_check;
+        ALTER TABLE inventory ADD CONSTRAINT inventory_status_check CHECK(status IN ('active','sold','withdrawn','burned','upgraded'));
+        CREATE TABLE IF NOT EXISTS gift_upgrade_history(
+          id BIGSERIAL PRIMARY KEY, tg_id BIGINT NOT NULL REFERENCES users(tg_id),
+          source_inventory_id BIGINT NOT NULL, source_gift_id BIGINT NOT NULL REFERENCES gifts(id),
+          target_gift_id BIGINT NOT NULL REFERENCES gifts(id), source_value BIGINT NOT NULL,
+          target_value BIGINT NOT NULL, chance_basis_points INTEGER NOT NULL,
+          success BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         CREATE TABLE IF NOT EXISTS gift_withdrawals(
           id BIGSERIAL PRIMARY KEY,
           inventory_id BIGINT NOT NULL REFERENCES inventory(id),
@@ -445,10 +454,12 @@ def bootstrap(authorization: Optional[str]=Header(None)):
           LEFT JOIN daily_task_claims dc ON dc.task_id=t.id AND dc.tg_id=%s AND dc.claim_date=CURRENT_DATE AND t.kind='daily'
           WHERE t.active=TRUE ORDER BY t.id""",(uid,uid))
         tasks=q.fetchall()
-        q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,i.acquired_at,i.withdrawable,
+        q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,g.collectible,i.acquired_at,i.withdrawable,
           EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
           FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
         inventory=q.fetchall()
+        q.execute("SELECT id,name,emoji,rarity,virtual_value FROM gifts WHERE collectible=TRUE AND active=TRUE AND virtual_value>0 ORDER BY virtual_value,name")
+        upgrade_gifts=q.fetchall()
         q.execute("""SELECT COUNT(*) AS n FROM inventory i JOIN gifts g ON g.id=i.gift_id
                      WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE""",(uid,)); gift_count=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s",(uid,)); opens=q.fetchone()["n"]
@@ -461,7 +472,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
     return {"user":{"id":uid,"name":me["first_name"],"username":me["username"],"balance":me["balance"],
       "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,
       "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],"is_admin":uid in ADMIN_IDS},
-      "cases":cases,"tasks":tasks,"inventory":inventory,"rating":top,
+      "cases":cases,"tasks":tasks,"inventory":inventory,"upgrade_gifts":upgrade_gifts,"rating":top,
       "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 50 AC","reward":50,"target":100,"unlocked":achievement_unlocked}}
 
 @app.get("/api/cases/{case_id}")
@@ -578,6 +589,61 @@ def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,task["reward"],"Задание: "+task["title"]))
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,)); balance=q.fetchone()["balance"]
     return {"ok":True,"reward":task["reward"],"balance":balance}
+
+@app.post("/api/inventory/{inventory_id}/upgrade")
+def upgrade_inventory_gift(inventory_id:int, body:dict, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); ensure_user(u); uid=int(u["id"])
+    try:
+        target_gift_id=int(body.get("target_gift_id",0))
+    except (TypeError,ValueError):
+        raise HTTPException(400,"Некорректный целевой подарок")
+    if target_gift_id<=0:
+        raise HTTPException(400,"Выбери подарок для апгрейда")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT i.id,i.gift_id,i.withdrawable,g.name,g.emoji,g.virtual_value,g.collectible
+                     FROM inventory i JOIN gifts g ON g.id=i.gift_id
+                     WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE
+                     FOR UPDATE OF i""",(inventory_id,uid))
+        source=q.fetchone()
+        if not source: raise HTTPException(404,"Исходный подарок не найден в инвентаре")
+        if source["withdrawable"] or not source["collectible"]:
+            raise HTTPException(400,"В апгрейде участвуют только виртуальные коллекционные предметы")
+        q.execute("SELECT 1 FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
+        if q.fetchone(): raise HTTPException(409,"Подарок заблокирован ожидающей заявкой")
+        q.execute("""SELECT id,name,emoji,virtual_value,collectible FROM gifts
+                     WHERE id=%s AND active=TRUE FOR SHARE""",(target_gift_id,))
+        target=q.fetchone()
+        if not target or not target["collectible"] or int(target["virtual_value"])<=0:
+            raise HTTPException(400,"Целевой подарок недоступен для апгрейда")
+        if int(target["id"])==int(source["gift_id"]):
+            raise HTTPException(400,"Нельзя улучшить подарок на такой же")
+        source_value=max(0,int(source["virtual_value"]))
+        target_value=int(target["virtual_value"])
+        if source_value<=0:
+            raise HTTPException(400,"У исходного подарка не задана стоимость")
+        # Вероятность в базисных пунктах, жёсткий потолок — 75%.
+        chance_bp=min(7500,(source_value*10000)//target_value)
+        success=secrets.randbelow(10000)<chance_bp
+        q.execute("""INSERT INTO gift_upgrade_history
+                     (tg_id,source_inventory_id,source_gift_id,target_gift_id,source_value,target_value,chance_basis_points,success)
+                     VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                  (uid,inventory_id,source["gift_id"],target["id"],source_value,target_value,chance_bp,success))
+        if success:
+            q.execute("UPDATE inventory SET status='upgraded' WHERE id=%s",(inventory_id,))
+            q.execute("""INSERT INTO inventory(tg_id,gift_id,withdrawable)
+                         VALUES(%s,%s,FALSE) RETURNING id""",(uid,target["id"]))
+            new_inventory_id=q.fetchone()["id"]
+        else:
+            q.execute("UPDATE inventory SET status='burned' WHERE id=%s",(inventory_id,))
+            new_inventory_id=None
+        q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
+        balance=q.fetchone()["balance"]
+    return {"ok":True,"success":success,"chance":round(chance_bp/100,2),
+            "source_name":source["name"],"source_emoji":source["emoji"],
+            "target_name":target["name"],"target_emoji":target["emoji"],
+            "target_value":target_value,"inventory_id":new_inventory_id,"balance":balance,
+            "message":"Апгрейд успешен!" if success else "Неудача. Исходный подарок сгорел."}
+
 
 @app.post("/api/inventory/{inventory_id}/sell")
 def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(None)):
