@@ -180,3 +180,18 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .upgrade-actual-label{margin-top:12px!important;color:#a99bb8!important;letter-spacing:1.2px!important}
 .upgrade-actual-value{display:block;margin-top:4px;color:#f0d9ff;font-size:21px}
 .upgrade-result-chance{line-height:1.9}
+
+/* Admin user inventory controls */
+.admin-user.selected{border-color:#a66bd1;background:#241632}
+.admin-user-detail{margin-top:14px;border-color:#7952a0;background:linear-gradient(145deg,#21142e,#120d19)}
+.admin-gift-grant{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin:12px 0}
+.admin-gift-grant select{min-width:0;padding:11px;border:1px solid #49335d;border-radius:10px;background:#171020;color:#eee;font:inherit;font-size:11px}
+.admin-gift-grant button{display:flex;align-items:center;justify-content:center;gap:5px;padding:10px 12px;border:0;border-radius:10px;background:linear-gradient(110deg,#a866d4,#67399a);color:white;font:inherit;font-size:10px;font-weight:800}
+.admin-user-inventory{display:flex;flex-direction:column;gap:7px;margin:12px 0}
+.admin-inventory-item{display:flex;align-items:center;gap:9px;padding:10px;border:1px solid #392749;border-radius:11px;background:#171020}
+.admin-inventory-emoji{font-size:25px}
+.admin-inventory-item>div{display:flex;flex:1;min-width:0;flex-direction:column;gap:3px}
+.admin-inventory-item b{font-size:11px}
+.admin-inventory-item small{font-size:9px;color:#b8a9c5}
+.admin-inventory-item button{padding:7px 10px;font-size:9px}
+@media(max-width:420px){.admin-gift-grant{grid-template-columns:1fr}.admin-gift-grant button{min-height:38px}}
