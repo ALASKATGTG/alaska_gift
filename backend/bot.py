@@ -125,7 +125,6 @@ async def withdrawal_callback(callback: CallbackQuery):
 
     request_id = int(parts[2])
     action = parts[1]
-    await callback.answer("Обрабатываю заявку…")
     try:
         result = await process_withdrawal_action(request_id, callback.from_user.id, action)
         if not result.get("ok"):
