@@ -270,6 +270,31 @@ def init_db():
           starts_at TIMESTAMPTZ, ends_at TIMESTAMPTZ, active BOOLEAN NOT NULL DEFAULT FALSE,
           config JSONB NOT NULL DEFAULT '{}'::jsonb
         );
+        CREATE TABLE IF NOT EXISTS cosmetic_items(
+          id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('title','frame')),
+          title TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '✦', description TEXT NOT NULL DEFAULT '',
+          unlock_level INTEGER NOT NULL DEFAULT 1, active BOOLEAN NOT NULL DEFAULT TRUE
+        );
+        CREATE TABLE IF NOT EXISTS user_cosmetics(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          cosmetic_id BIGINT NOT NULL REFERENCES cosmetic_items(id) ON DELETE CASCADE,
+          acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(tg_id,cosmetic_id)
+        );
+        CREATE TABLE IF NOT EXISTS user_equipped_cosmetics(
+          tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,
+          title_id BIGINT REFERENCES cosmetic_items(id), frame_id BIGINT REFERENCES cosmetic_items(id)
+        );
+        CREATE TABLE IF NOT EXISTS season_pass_claims(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          season_id BIGINT NOT NULL REFERENCES seasonal_events(id) ON DELETE CASCADE,
+          milestone INTEGER NOT NULL, claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY(tg_id,season_id,milestone)
+        );
+        CREATE TABLE IF NOT EXISTS tournament_claims(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          week_start DATE NOT NULL, rank INTEGER NOT NULL, exp_reward INTEGER NOT NULL,
+          claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(tg_id,week_start)
+        );
         CREATE TABLE IF NOT EXISTS promo_codes(
           id BIGSERIAL PRIMARY KEY,
           code TEXT NOT NULL UNIQUE,
@@ -1665,3 +1690,117 @@ def get_collection(authorization: Optional[str]=Header(None)):
                      GROUP BY g.id ORDER BY g.name""",(uid,))
         items=q.fetchall()
     return {"items":items,"total_owned":sum(int(x["owned"]) for x in items),"unique_owned":sum(1 for x in items if int(x["owned"])>0),"catalog_total":len(items)}
+
+
+# ALASKA progression extensions: cosmetics, season pass, collection sets and weekly tournaments.
+@app.get("/api/profile/cosmetics")
+def get_profile_cosmetics(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); me=ensure_user(u); level=level_from_exp(me["total_exp"])["level"]
+    with db() as c,c.cursor() as q:
+        q.execute("INSERT INTO user_equipped_cosmetics(tg_id) VALUES(%s) ON CONFLICT(tg_id) DO NOTHING",(uid,))
+        q.execute("""INSERT INTO user_cosmetics(tg_id,cosmetic_id)
+                     SELECT %s,id FROM cosmetic_items WHERE active=TRUE AND unlock_level<=%s
+                     ON CONFLICT(tg_id,cosmetic_id) DO NOTHING""",(uid,level))
+        q.execute("""SELECT ci.id,ci.kind,ci.title,ci.icon,ci.description,ci.unlock_level,
+                     (uc.tg_id IS NOT NULL) AS owned,
+                     CASE WHEN ci.kind='title' THEN ue.title_id=ci.id ELSE ue.frame_id=ci.id END AS equipped
+                     FROM cosmetic_items ci LEFT JOIN user_cosmetics uc ON uc.cosmetic_id=ci.id AND uc.tg_id=%s
+                     CROSS JOIN user_equipped_cosmetics ue WHERE ue.tg_id=%s AND ci.active=TRUE
+                     ORDER BY ci.kind,ci.unlock_level,ci.id""",(uid,uid))
+        items=q.fetchall()
+        q.execute("""SELECT ci.id,ci.kind,ci.title,ci.icon FROM user_equipped_cosmetics ue
+                     LEFT JOIN cosmetic_items ci ON ci.id=ue.title_id OR ci.id=ue.frame_id
+                     WHERE ue.tg_id=%s""",(uid,))
+        equipped=q.fetchall()
+    return {"items":items,"equipped":equipped,"level":level}
+
+@app.post("/api/profile/cosmetics/equip")
+def equip_profile_cosmetic(body:dict,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); item_id=int(body.get("item_id") or 0)
+    if body.get("kind") not in ("title","frame") or item_id<=0: raise HTTPException(400,"Некорректный предмет оформления")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT ci.kind FROM cosmetic_items ci JOIN user_cosmetics uc ON uc.cosmetic_id=ci.id
+                     WHERE ci.id=%s AND uc.tg_id=%s AND ci.active=TRUE""",(item_id,uid)); item=q.fetchone()
+        if not item or item["kind"]!=body["kind"]: raise HTTPException(403,"Этот элемент оформления ещё не открыт")
+        q.execute("INSERT INTO user_equipped_cosmetics(tg_id) VALUES(%s) ON CONFLICT(tg_id) DO NOTHING",(uid,))
+        column="title_id" if body["kind"]=="title" else "frame_id"
+        q.execute(f"UPDATE user_equipped_cosmetics SET {column}=%s WHERE tg_id=%s",(item_id,uid))
+    return {"ok":True}
+
+@app.get("/api/season/pass")
+def get_season_pass(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT id,title,starts_at,ends_at FROM seasonal_events WHERE active=TRUE
+                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW()) ORDER BY id DESC LIMIT 1""")
+        season=q.fetchone()
+        if not season: return {"season":None,"progress":0,"milestones":[]}
+        q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s AND created_at>=COALESCE(%s,'-infinity'::timestamptz)",(uid,season["starts_at"]))
+        progress=int(q.fetchone()["n"])
+        q.execute("SELECT milestone FROM season_pass_claims WHERE tg_id=%s AND season_id=%s",(uid,season["id"]))
+        claimed={int(x["milestone"]) for x in q.fetchall()}
+    rewards=[{"milestone":5,"label":"Старт сезона","reward":"100 AC","type":"ac","value":100},{"milestone":10,"label":"Активный участник","reward":"150 AC","type":"ac","value":150},{"milestone":15,"label":"Сезонный титул","reward":"❄ Зимний исследователь","type":"title","value":"Зимний исследователь"},{"milestone":20,"label":"Коллекционер","reward":"200 AC","type":"ac","value":200},{"milestone":25,"label":"Зимняя рамка","reward":"❄","type":"frame","value":"Зимняя рамка"}]
+    for x in rewards: x["claimed"]=x["milestone"] in claimed; x["unlocked"]=progress>=x["milestone"]
+    return {"season":season,"progress":progress,"milestones":rewards}
+
+@app.post("/api/season/pass/claim")
+def claim_season_pass(body:dict,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); milestone=int(body.get("milestone") or 0)
+    rewards={5:("ac",100),10:("ac",150),15:("title","Зимний исследователь"),20:("ac",200),25:("frame","Зимняя рамка")}
+    if milestone not in rewards: raise HTTPException(400,"Неизвестная награда")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT id,starts_at FROM seasonal_events WHERE active=TRUE
+                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW()) ORDER BY id DESC LIMIT 1"""); season=q.fetchone()
+        if not season: raise HTTPException(404,"Сейчас нет активного сезона")
+        q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s AND created_at>=COALESCE(%s,'-infinity'::timestamptz)",(uid,season["starts_at"]))
+        if int(q.fetchone()["n"])<milestone: raise HTTPException(400,"Сначала выполни условие награды")
+        q.execute("INSERT INTO season_pass_claims(tg_id,season_id,milestone) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING milestone",(uid,season["id"],milestone))
+        if not q.fetchone(): raise HTTPException(409,"Эта награда уже получена")
+        kind,value=rewards[milestone]
+        if kind=="ac":
+            q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(value,uid)); q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,value,"Награда сезонного пропуска"))
+        else:
+            q.execute("SELECT id FROM cosmetic_items WHERE kind=%s AND title=%s AND active=TRUE",(kind,value)); item=q.fetchone()
+            if not item:
+                q.execute("INSERT INTO cosmetic_items(kind,title,icon,description,unlock_level) VALUES(%s,%s,%s,%s,1) RETURNING id",(kind,value,"❄" if kind=="frame" else "✦","Награда сезонного пропуска")); item=q.fetchone()
+            q.execute("INSERT INTO user_cosmetics(tg_id,cosmetic_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,item["id"]))
+        add_app_notice(q,uid,"season_pass","Награда сезона получена",f"Открыта награда за {milestone} открытий кейсов.")
+    return {"ok":True,"reward":rewards[milestone]}
+
+@app.get("/api/tournaments")
+def get_weekly_tournament(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT wp.tg_id,wp.cases_opened,u.username,u.first_name,u.alaska_id,u.total_exp
+                     FROM weekly_progress wp JOIN users u ON u.tg_id=wp.tg_id
+                     WHERE wp.week_start=date_trunc('week',CURRENT_DATE)::date
+                     ORDER BY wp.cases_opened DESC,u.total_exp DESC LIMIT 50""")
+        rows=q.fetchall()
+        q.execute("SELECT (date_trunc('week',CURRENT_DATE)::date-7) AS week_start")
+        prev=q.fetchone()["week_start"]
+        q.execute("""SELECT wp.tg_id,wp.cases_opened,u.username,u.first_name,u.alaska_id
+                     FROM weekly_progress wp JOIN users u ON u.tg_id=wp.tg_id
+                     WHERE wp.week_start=%s ORDER BY wp.cases_opened DESC,u.total_exp DESC LIMIT 50""",(prev,))
+        old=q.fetchall()
+        q.execute("SELECT rank,exp_reward FROM tournament_claims WHERE tg_id=%s AND week_start=%s",(uid,prev)); claim=q.fetchone()
+    for row in rows: row.update(level_from_exp(row["total_exp"]))
+    for row in old: row["level"] = None
+    rank=next((i+1 for i,x in enumerate(old) if int(x["tg_id"])==uid),None)
+    reward=({1:500,2:300,3:150}.get(rank,50 if rank and rank<=10 else 0))
+    return {"week_start":date.today().isoformat(),"leaderboard":rows,"previous":{"week_start":str(prev),"rank":rank,"reward":reward,"claimed":bool(claim),"cases_opened":next((int(x["cases_opened"]) for x in old if int(x["tg_id"])==uid),0)}}
+
+@app.post("/api/tournaments/claim")
+def claim_weekly_tournament(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT (date_trunc('week',CURRENT_DATE)::date-7) AS week_start"); week=q.fetchone()["week_start"]
+        q.execute("""SELECT wp.tg_id,wp.cases_opened FROM weekly_progress wp JOIN users u ON u.tg_id=wp.tg_id
+                     WHERE wp.week_start=%s ORDER BY wp.cases_opened DESC,u.total_exp DESC LIMIT 50""",(week,)); rows=q.fetchall()
+        rank=next((i+1 for i,x in enumerate(rows) if int(x["tg_id"])==uid),None)
+        reward={1:500,2:300,3:150}.get(rank,50 if rank and rank<=10 else 0)
+        if not reward: raise HTTPException(400,"В прошлой неделе ты не попал в топ-10")
+        q.execute("INSERT INTO tournament_claims(tg_id,week_start,rank,exp_reward) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING tg_id",(uid,week,rank,reward))
+        if not q.fetchone(): raise HTTPException(409,"Награда за этот турнир уже получена")
+        q.execute("UPDATE users SET total_exp=total_exp+%s WHERE tg_id=%s",(reward,uid))
+        add_app_notice(q,uid,"tournament_reward","Награда недельного турнира",f"Место: {rank}. Начислено {reward} EXP.")
+    return {"ok":True,"rank":rank,"exp_reward":reward}
