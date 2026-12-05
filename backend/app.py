@@ -616,6 +616,27 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         referral_task_progress=referral_task_row["progress_count"] if referral_task_row else 0
         q.execute("SELECT EXISTS(SELECT 1 FROM user_achievements WHERE tg_id=%s AND achievement_key='100_cases') AS unlocked",(uid,))
         achievement_unlocked=q.fetchone()["unlocked"]
+        q.execute("SELECT COUNT(*) AS n FROM friendships WHERE user_low=%s OR user_high=%s",(uid,uid)); friend_count=q.fetchone()["n"]
+        q.execute("SELECT total_exp FROM users WHERE tg_id=%s",(uid,)); current_exp=int(q.fetchone()["total_exp"])
+        milestones=[("first_case","Первый кейс",opens>=1),("cases_10_exp","10 кейсов",opens>=10),("cases_50_exp","50 кейсов",opens>=50),("cases_100_exp","100 кейсов",opens>=100),("cases_500_exp","500 кейсов",opens>=500),("friend_1","Первый друг",friend_count>=1),("friends_10","10 друзей",friend_count>=10),("friends_50","50 друзей",friend_count>=50),("gifts_10","10 подарков",gift_count>=10),("gifts_50","50 подарков",gift_count>=50),("gifts_100","100 подарков",gift_count>=100)]
+        for akey,atitle,eligible in milestones:
+            if eligible:
+                q.execute("INSERT INTO user_achievements(tg_id,achievement_key,reward) VALUES(%s,%s,500) ON CONFLICT DO NOTHING RETURNING achievement_key",(uid,akey))
+                if q.fetchone():
+                    q.execute("UPDATE users SET total_exp=total_exp+500 WHERE tg_id=%s",(uid,))
+                    add_app_notice(q,uid,"achievement","Достижение получено: "+atitle,"Начислено 500 EXP.")
+        for _ in range(4):
+            q.execute("SELECT total_exp FROM users WHERE tg_id=%s",(uid,)); current_exp=int(q.fetchone()["total_exp"])
+            current_level=level_from_exp(current_exp)["level"]; unlocked_level=False
+            for target in (5,10,25,50):
+                if current_level>=target:
+                    akey="level_"+str(target)
+                    q.execute("INSERT INTO user_achievements(tg_id,achievement_key,reward) VALUES(%s,%s,500) ON CONFLICT DO NOTHING RETURNING achievement_key",(uid,akey))
+                    if q.fetchone():
+                        q.execute("UPDATE users SET total_exp=total_exp+500 WHERE tg_id=%s",(uid,))
+                        add_app_notice(q,uid,"achievement","Достигнут уровень "+str(target),"Награда за достижение: 500 EXP.")
+                        unlocked_level=True
+            if not unlocked_level: break
         q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users WHERE NOT (tg_id = ANY(%s)) ORDER BY balance DESC LIMIT 10",(list(ADMIN_IDS),))
         top=q.fetchall()
     level_data=level_from_exp(me.get("total_exp",0))
