@@ -1,7 +1,7 @@
 import{useEffect,useState}from'react';import{Gift,Package,ClipboardList,User,Trophy,RefreshCw,Lock,CheckCircle2,Sparkles,Shield,Search,Plus,Minus,Wallet}from'lucide-react';
 declare global{interface Window{Telegram?:any}}
 const API=import.meta.env.VITE_API_URL||'';
-type Data={user:any;cases:any[];tasks:any[];inventory:any[];rating:any[]};
+type Data={user:any;cases:any[];tasks:any[];inventory:any[];rating:any[];achievement?:{key:string;title:string;description:string;reward:number;target:number;unlocked:boolean}};
 export default function App(){
  const[tab,setTab]=useState('cases'),[data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[result,setResult]=useState<any>(null),[error,setError]=useState('');
  const[adminUsers,setAdminUsers]=useState<any[]>([]),[adminSearch,setAdminSearch]=useState(''),[adminUserId,setAdminUserId]=useState(''),[adminAmount,setAdminAmount]=useState(''),[adminReason,setAdminReason]=useState('Изменение баланса администратором'),[adminWithdrawals,setAdminWithdrawals]=useState<any[]>([]);
