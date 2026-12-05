@@ -535,8 +535,11 @@ def init_db():
         q.execute("SELECT COUNT(*) AS n FROM gifts")
         if q.fetchone()["n"] == 0:
             q.executemany("INSERT INTO gifts(name,emoji,rarity,virtual_value) VALUES(%s,%s,%s,%s)", [
-              ("Мишка","🧸","common",100),("Сердце","❤️","common",120),("Роза","🌹","rare",250),
+              ("Мишка","🧸","common",100),("Сердце","❤️","common",120),("Роза","🌹","common",25),
               ("Алмаз","💎","epic",600)])
+        # Единая фиксированная стоимость Розы. Обновляем все дубликаты,
+        # чтобы старые записи не показывались с прежней ценой.
+        q.execute("UPDATE gifts SET virtual_value=25 WHERE name='Роза'")
         q.execute("SELECT COUNT(*) AS n FROM cases")
         if q.fetchone()["n"] == 0:
             q.execute("INSERT INTO cases(name,description,price,emoji) VALUES(%s,%s,%s,%s) RETURNING id",
