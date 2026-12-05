@@ -1414,7 +1414,7 @@ def get_friends(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); uid=int(u["id"])
     with db() as c,c.cursor() as q:
         q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.total_exp,u.balance,
-                     (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
+                     (SELECT COUNT(*) FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=u.tg_id AND i.status='active' AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')) AS gift_count
                      FROM friendships f JOIN users u ON u.tg_id=CASE WHEN f.user_low=%s THEN f.user_high ELSE f.user_low END
                      WHERE f.user_low=%s OR f.user_high=%s ORDER BY u.alaska_id""",(uid,uid,uid))
         friends=q.fetchall()
@@ -1515,7 +1515,7 @@ def admin_analytics(period:str="7d",authorization: Optional[str]=Header(None)):
         active=q.fetchone()["active"]
         q.execute("SELECT COUNT(*) AS total,COALESCE(SUM(amount) FILTER (WHERE amount>0),0) AS ac_in,ABS(COALESCE(SUM(amount) FILTER (WHERE amount<0),0)) AS ac_out FROM ledger "+where,params)
         ledger=q.fetchone()
-        q.execute("SELECT COUNT(*) AS gifts FROM inventory WHERE status='active'")
+        q.execute("SELECT COUNT(*) AS gifts FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.status='active' AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')")
         gifts=q.fetchone()["gifts"]
         q.execute("SELECT COUNT(*) AS opens FROM case_history "+where,params)
         opens=q.fetchone()["opens"]
@@ -1617,7 +1617,7 @@ def public_profile(user_id:int,authorization: Optional[str]=Header(None)):
     current_user(authorization)
     with db() as c,c.cursor() as q:
         q.execute("""SELECT tg_id,alaska_id,first_name,profile_bio,favorite_gift_id,featured_achievements,balance,total_exp,
-                     (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=users.tg_id AND i.status='active') AS gift_count
+                     (SELECT COUNT(*) FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=users.tg_id AND i.status='active' AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')) AS gift_count
                      FROM users WHERE tg_id=%s""",(user_id,))
         profile=q.fetchone()
         if not profile: raise HTTPException(404,"Профиль не найден")
