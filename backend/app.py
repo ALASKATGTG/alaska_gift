@@ -549,12 +549,15 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         tasks=q.fetchall()
         q.execute("""SELECT i.id,i.gift_id,g.name,g.emoji,g.rarity,g.virtual_value,g.collectible,i.acquired_at,i.withdrawable,
           EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
-          FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
+          FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE
+          AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')
+          ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
         inventory=q.fetchall()
         q.execute("SELECT id,name,emoji,rarity,virtual_value FROM gifts WHERE collectible=TRUE AND active=TRUE AND virtual_value>0 ORDER BY virtual_value,name")
         upgrade_gifts=q.fetchall()
         q.execute("""SELECT COUNT(*) AS n FROM inventory i JOIN gifts g ON g.id=i.gift_id
-                     WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE""",(uid,)); gift_count=q.fetchone()["n"]
+                     WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE
+                     AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')""",(uid,)); gift_count=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s",(uid,)); opens=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n, COALESCE(SUM(reward),0) AS earned FROM referrals WHERE referrer_id=%s",(uid,))
         referral_stats=q.fetchone()
@@ -1169,6 +1172,7 @@ def admin_user_inventory(user_id:int, authorization:Optional[str]=Header(None)):
                             EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
                      FROM inventory i JOIN gifts g ON g.id=i.gift_id
                      WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE
+                       AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')
                      ORDER BY i.acquired_at DESC""",(user_id,))
         items=q.fetchall()
         q.execute("SELECT id,name,emoji,virtual_value FROM gifts WHERE active=TRUE AND collectible=TRUE ORDER BY name")
