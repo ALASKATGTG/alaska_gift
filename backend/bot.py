@@ -8,7 +8,7 @@ from aiogram.types import (
     WebAppInfo,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
-    MenuButtonDefault,
+    MenuButtonWebApp,
     ReplyKeyboardRemove,
 )
 from dotenv import load_dotenv
@@ -60,7 +60,7 @@ async def main():
     bot = Bot(TOKEN)
 
     # Возвращаем стандартное меню Telegram без отдельной кнопки под полем ввода.
-    await bot.set_chat_menu_button(menu_button=MenuButtonDefault())
+    await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="🎁 ALASKA GIFTS", web_app=WebAppInfo(url=WEBAPP_URL)))
 
     await dp.start_polling(bot)
 
