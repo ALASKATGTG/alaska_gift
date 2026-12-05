@@ -629,7 +629,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         achievement_unlocked=q.fetchone()["unlocked"]
         q.execute("SELECT COUNT(*) AS n FROM friendships WHERE user_low=%s OR user_high=%s",(uid,uid)); friend_count=q.fetchone()["n"]
         q.execute("SELECT total_exp FROM users WHERE tg_id=%s",(uid,)); current_exp=int(q.fetchone()["total_exp"])
-        milestones=[("first_case","Первый кейс",opens>=1),("cases_10_exp","10 кейсов",opens>=10),("cases_50_exp","50 кейсов",opens>=50),("cases_100_exp","100 кейсов",opens>=100),("cases_500_exp","500 кейсов",opens>=500),("friend_1","Первый друг",friend_count>=1),("friends_10","10 друзей",friend_count>=10),("friends_50","50 друзей",friend_count>=50),("gifts_10","10 подарков",gift_count>=10),("gifts_50","50 подарков",gift_count>=50),("gifts_100","100 подарков",gift_count>=100)]
+        milestones=[("first_case","Первый кейс",opens>=1),("cases_10_exp","10 кейсов",opens>=10),("cases_50_exp","50 кейсов",opens>=50),("cases_500_exp","500 кейсов",opens>=500),("friend_1","Первый друг",friend_count>=1),("friends_10","10 друзей",friend_count>=10),("friends_50","50 друзей",friend_count>=50),("gifts_10","10 подарков",gift_count>=10),("gifts_50","50 подарков",gift_count>=50),("gifts_100","100 подарков",gift_count>=100)]
         for akey,atitle,eligible in milestones:
             if eligible:
                 q.execute("INSERT INTO user_achievements(tg_id,achievement_key,reward) VALUES(%s,%s,500) ON CONFLICT DO NOTHING RETURNING achievement_key",(uid,akey))
@@ -663,7 +663,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
       "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],
       "referral_task_progress":referral_task_progress,"is_admin":uid in ADMIN_IDS},
       "cases":cases,"tasks":tasks,"inventory":inventory,"upgrade_gifts":upgrade_gifts,"rating":top,
-      "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 50 AC","reward":50,"target":100,"unlocked":achievement_unlocked}}
+      "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 500 EXP","reward":500,"target":100,"unlocked":achievement_unlocked}}
 
 @app.get("/api/cases/{case_id}")
 def get_case_details(case_id: int, authorization: Optional[str] = Header(None)):
@@ -756,14 +756,11 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
         achievement=None
         if user_state["cases_opened"] >= 100:
             q.execute("""INSERT INTO user_achievements(tg_id,achievement_key,reward)
-                         VALUES(%s,'100_cases',50) ON CONFLICT DO NOTHING RETURNING achievement_key""",(uid,))
+                         VALUES(%s,'100_cases',500) ON CONFLICT DO NOTHING RETURNING achievement_key""",(uid,))
             if q.fetchone():
-                q.execute("UPDATE users SET balance=balance+50 WHERE tg_id=%s",(uid,))
-                q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,50,%s)",
-                          (uid,"Достижение: открыто 100 кейсов"))
-                q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
-                new_balance=q.fetchone()["balance"]
-                achievement={"key":"100_cases","title":"Марафон кейсов","reward":50}
+                q.execute("UPDATE users SET total_exp=total_exp+500 WHERE tg_id=%s",(uid,))
+                add_app_notice(q,uid,"achievement","Достижение получено: Марафон кейсов","Начислено 500 EXP.")
+                achievement={"key":"100_cases","title":"Марафон кейсов","reward":500}
         for item in results:
             item["balance"]=new_balance
         response={"ok":True,"gifts":results,"balance":new_balance,"achievement":achievement,"opened":quantity}
