@@ -615,3 +615,57 @@ img, svg { max-width:100%; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior:auto!important; animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; }
 }
+
+
+/* FIX: moderation list cards must have independent, content-driven rows */
+.admin-user-list.moderation-user-list{
+  display:flex!important;flex-direction:column!important;align-items:stretch!important;
+  gap:12px!important;max-height:min(62vh,620px)!important;overflow-y:auto!important;
+  overflow-x:hidden!important;padding:2px 3px 8px!important;
+}
+.admin-user.staff-label-row{
+  position:relative!important;display:grid!important;
+  grid-template-columns:minmax(145px,1fr) minmax(250px,2fr) auto!important;
+  align-items:center!important;justify-content:initial!important;gap:12px!important;
+  width:100%!important;min-width:0!important;min-height:0!important;height:auto!important;
+  flex:none!important;overflow:visible!important;padding:14px!important;
+  white-space:normal!important;line-height:1.35!important;
+}
+.staff-label-row .staff-label-user{
+  display:flex!important;flex-direction:column!important;align-items:flex-start!important;
+  justify-content:center!important;gap:6px!important;min-width:0!important;width:100%!important;
+}
+.staff-label-row .staff-label-user b,.staff-label-row .staff-label-user small{
+  display:block!important;width:100%!important;white-space:normal!important;overflow-wrap:anywhere!important;
+}
+.staff-label-row .staff-label-controls{
+  display:grid!important;grid-template-columns:minmax(0,1fr) 112px auto!important;
+  align-items:center!important;gap:8px!important;min-width:0!important;width:100%!important;
+  flex:none!important;order:initial!important;
+}
+.staff-label-row .staff-label-controls input,
+.staff-label-row .staff-label-controls select{
+  display:block!important;width:100%!important;min-width:0!important;max-width:100%!important;
+  height:42px!important;margin:0!important;padding:8px 10px!important;
+  font-size:14px!important;line-height:1.2!important;
+}
+.staff-label-row .staff-label-controls button,
+.staff-label-row .staff-label-actions button{
+  display:flex!important;align-items:center!important;justify-content:center!important;
+  min-height:42px!important;height:auto!important;margin:0!important;padding:9px 12px!important;
+  white-space:normal!important;line-height:1.25!important;font-size:12px!important;
+}
+.staff-label-row .staff-label-actions{display:flex!important;align-items:center!important;justify-content:stretch!important;min-width:0!important;flex:none!important;margin:0!important}
+.staff-label-row .staff-label-actions button{width:100%!important;min-width:112px!important}
+@media(max-width:700px){
+ .admin-user-list.moderation-user-list{max-height:none!important;overflow:visible!important;gap:10px!important}
+ .admin-user.staff-label-row{grid-template-columns:minmax(0,1fr)!important;gap:10px!important;padding:12px!important}
+ .staff-label-row .staff-label-controls{grid-template-columns:minmax(0,1fr) 104px!important;gap:8px!important}
+ .staff-label-row .staff-label-controls button{grid-column:1/-1;width:100%!important}
+ .staff-label-row .staff-label-actions{width:100%!important}
+ .staff-label-row .staff-label-actions button{width:100%!important;min-width:0!important}
+}
+@media(max-width:380px){
+ .staff-label-row .staff-label-controls{grid-template-columns:minmax(0,1fr)!important}
+ .staff-label-row .staff-label-controls button{grid-column:auto}
+}
