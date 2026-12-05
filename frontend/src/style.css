@@ -32,3 +32,23 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .withdrawal-info b{display:block;color:#ead9ff;font-size:11px;margin-bottom:5px}
 .withdrawal-info p{margin:0;color:#b8a9c5;font-size:10px;line-height:1.5}
 .withdrawal-info a{color:#d6a8ff;font-weight:700;text-decoration:none}
+
+
+/* Admin case builder */
+.case-builder-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.case-reward-row{display:grid;grid-template-columns:minmax(0,1fr) 62px 68px 30px;align-items:end;gap:7px;margin:9px 0;padding:9px;background:#171020;border:1px solid #342442;border-radius:11px}
+.case-reward-row select,.case-reward-row input{min-width:0;width:100%;background:#100b17;border:1px solid #3b2a4b;border-radius:9px;padding:10px 8px;color:#f6f2ff;font:inherit;font-size:10px}
+.case-reward-row label{display:block;color:#a99bb8;font-size:9px;margin:0 0 5px}
+.case-reward-row .case-remove,.admin-case-row .case-remove{background:#44232d;border:1px solid #78404d;border-radius:8px;color:#ffdce1;padding:8px;font:inherit;font-size:11px}
+.case-reward-row .case-remove:disabled{opacity:.35}
+.case-chance-total{padding:10px 2px;color:#b8a9c5;font-size:11px}
+.case-chance-total b{color:#e2c6ff}
+.admin-case-list{margin-top:20px}
+.admin-case-list h3{margin:0 0 10px;font-size:13px}
+.admin-case-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px;margin:8px 0;background:#191221;border:1px solid #30213d;border-radius:11px}
+.admin-case-row>div:first-child{display:flex;flex-direction:column;gap:5px;min-width:0}
+.admin-case-row b{font-size:11px}
+.admin-case-row small{font-size:9px;color:#a99bb8;overflow-wrap:anywhere}
+.admin-case-row>div:last-child{display:flex;flex-direction:column;gap:6px;flex-shrink:0}
+.admin-case-row button{background:#392151;border:1px solid #68438b;border-radius:8px;color:#f2e7ff;padding:7px 9px;font:inherit;font-size:10px}
+@media(max-width:420px){.case-reward-row{grid-template-columns:minmax(0,1fr) 58px 62px 27px;gap:5px;padding:7px}.case-reward-row select,.case-reward-row input{font-size:9px;padding:9px 5px}.admin-case-row{align-items:flex-start}}
