@@ -253,34 +253,13 @@ def init_db():
                              VALUES(%s,%s,'collectible',0,TRUE) RETURNING id""",(name,emoji))
                 collectible_ids[name] = q.fetchone()["id"]
 
-        collectible_cases = [
-          ("COLLECTION 01","Первая коллекция",["Record Player","Crystal Ball","Flying Broom"]),
-          ("COLLECTION 02","Сладкая коллекция",["Bunny Muffin","Mad Pumpkin","Sleigh Bell"]),
-          ("COLLECTION 03","Коллекция силы",["UFC Strike","Trapped Heart","Snow Globe"]),
-          ("COLLECTION 04","Звёздная коллекция",["Hanging Star","Sky Stilettos","Bonded Ring"]),
-          ("COLLECTION 05","Коллекция вкуса",["Instant Ramen","Lol Pop","Swag Bag"]),
-          ("COLLECTION 06","Летняя коллекция",["Pool Float","Happy Brownie","Ice Cream"]),
-          ("COLLECTION 07","Таинственная коллекция",["Restless Jar","Fresh Socks","Clover Pin"]),
-          ("COLLECTION 08","Коллекция символов",["Faith Amulet","Whip Cupcake","Light Sword"]),
-          ("COLLECTION 09","Коллекция победителей",["Victory Medal","Pet Snake","Candy Cane"]),
-          ("COLLECTION 10","Вечная коллекция",["Spiced Wine","Lush Bouquet","Timeless Book"])
-        ]
-        for case_name, description, names in collectible_cases:
-            q.execute("SELECT id FROM cases WHERE name=%s ORDER BY id LIMIT 1",(case_name,))
-            row=q.fetchone()
-            if row:
-                case_id=row["id"]
-                q.execute("""UPDATE cases SET description=%s,price=100,emoji='💎',
-                             active=TRUE,category='collectible' WHERE id=%s""",(description,case_id))
-            else:
-                q.execute("""INSERT INTO cases(name,description,price,emoji,active,category)
-                             VALUES(%s,%s,100,'💎',TRUE,'collectible') RETURNING id""",
-                          (case_name,description))
-                case_id=q.fetchone()["id"]
-            q.execute("DELETE FROM case_rewards WHERE case_id=%s",(case_id,))
-            for gift_name in names:
-                q.execute("""INSERT INTO case_rewards(case_id,gift_id,weight,reward_type,reward_amount)
-                             VALUES(%s,%s,1,'gift',0)""",(case_id,collectible_ids[gift_name]))
+        # Старые демонстрационные коллекционные кейсы больше не создаём.
+        # Переводим прежние 10 кейсов в архив, чтобы администратор создал свои через панель.
+        q.execute("""UPDATE cases SET active=FALSE,category='legacy_collectible'
+                     WHERE category='collectible' AND name IN (
+                       'COLLECTION 01','COLLECTION 02','COLLECTION 03','COLLECTION 04','COLLECTION 05',
+                       'COLLECTION 06','COLLECTION 07','COLLECTION 08','COLLECTION 09','COLLECTION 10'
+                     )""")
 
         # Кейс «ЗВЁЗДЫ»: призы начисляются в основной баланс AC.
         q.execute("SELECT id FROM cases WHERE name=%s ORDER BY id LIMIT 1",("ЗВЁЗДЫ",))
@@ -433,6 +412,28 @@ def bootstrap(authorization: Optional[str]=Header(None)):
       "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],"is_admin":uid in ADMIN_IDS},
       "cases":cases,"tasks":tasks,"inventory":inventory,"rating":top,
       "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 50 AC","reward":50,"target":100,"unlocked":achievement_unlocked}}
+
+@app.get("/api/cases/{case_id}")
+def get_case_details(case_id: int, authorization: Optional[str] = Header(None)):
+    current_user(authorization)
+    with db() as c, c.cursor() as q:
+        q.execute("""SELECT id,name,description,price,emoji,category
+                     FROM cases WHERE id=%s AND active=TRUE""", (case_id,))
+        case = q.fetchone()
+        if not case:
+            raise HTTPException(404, "Кейс не найден")
+        q.execute("""SELECT g.id,g.name,g.emoji,g.rarity,g.virtual_value,
+                            cr.weight AS weight,cr.reward_type,cr.reward_amount
+                     FROM case_rewards cr
+                     LEFT JOIN gifts g ON g.id=cr.gift_id
+                     WHERE cr.case_id=%s ORDER BY cr.weight DESC,g.name""", (case_id,))
+        rewards = q.fetchall()
+        total = sum(int(item["weight"]) for item in rewards)
+        for item in rewards:
+            item["chance"] = round(int(item["weight"]) * 100 / total, 2) if total else 0
+            item.pop("weight", None)
+    return {"case": case, "rewards": rewards}
+
 
 @app.post("/api/cases/{case_id}/open")
 def open_case(case_id:int, authorization: Optional[str]=Header(None)):
