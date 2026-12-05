@@ -11,7 +11,8 @@ from pydantic import BaseModel, Field
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
-ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+CONFIG_ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+ADMIN_IDS = set(CONFIG_ADMIN_IDS)
 CREATOR_ID = int(os.getenv("CREATOR_ID", "0") or 0)
 if CREATOR_ID: ADMIN_IDS.add(CREATOR_ID)
 TELEGRAM_CHANNEL = os.getenv("TELEGRAM_CHANNEL", "")
@@ -759,6 +760,8 @@ def bot_manage_admin(body:dict, x_bot_token:Optional[str]=Header(None)):
         raise HTTPException(403,"Назначать администраторов может только создатель")
     if target<=0 or target==CREATOR_ID: raise HTTPException(400,"Некорректный ID пользователя")
     if action not in ("add","remove"): raise HTTPException(400,"Некорректное действие")
+    if action=="remove" and target in CONFIG_ADMIN_IDS:
+        raise HTTPException(400,"Этот администратор закреплён в ADMIN_IDS Railway. Удали его ID из переменной окружения.")
     with db() as c,c.cursor() as q:
         q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(target,))
         if not q.fetchone(): raise HTTPException(404,"Пользователь ещё не запускал ALASKA GIFTS")
