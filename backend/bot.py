@@ -130,9 +130,9 @@ async def withdrawal_callback(callback: CallbackQuery):
         if not result.get("ok"):
             raise RuntimeError("API не подтвердил обработку")
         if action == "complete":
-            status_text = "✅ <b>Вывод отмечен как отправленный.</b>"
+            status_text = "✅ <b>Виртуальная заявка принята.</b>"
         else:
-            status_text = "❌ <b>Заявка отклонена.</b>"
+            status_text = "❌ <b>Виртуальная заявка отклонена.</b>"
         old_text = callback.message.text or callback.message.caption or ""
         new_text = old_text + "\\n\\n" + status_text
         await callback.message.edit_text(new_text, reply_markup=None, parse_mode="HTML")
