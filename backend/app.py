@@ -253,6 +253,11 @@ def init_db():
                              VALUES(%s,%s,'collectible',0,TRUE) RETURNING id""",(name,emoji))
                 collectible_ids[name] = q.fetchone()["id"]
 
+        # Цена виртуального подарка «Корона» — 100 AC.
+        # Делаем его доступным для управления в разделе коллекционных цен.
+        q.execute("""UPDATE gifts SET virtual_value=100,collectible=TRUE,rarity='collectible'
+                     WHERE name='Корона'""")
+
         # Старые демонстрационные коллекционные кейсы больше не создаём.
         # Переводим прежние 10 кейсов в архив, чтобы администратор создал свои через панель.
         q.execute("""UPDATE cases SET active=FALSE,category='legacy_collectible'
