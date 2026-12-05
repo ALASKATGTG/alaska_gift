@@ -110,6 +110,7 @@ def init_db():
           status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','sold','withdrawn'))
         );
         ALTER TABLE inventory ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+        ALTER TABLE inventory ADD COLUMN IF NOT EXISTS withdrawable BOOLEAN NOT NULL DEFAULT TRUE;
         CREATE TABLE IF NOT EXISTS gift_withdrawals(
           id BIGSERIAL PRIMARY KEY,
           inventory_id BIGINT NOT NULL REFERENCES inventory(id),
@@ -415,7 +416,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
           LEFT JOIN daily_task_claims dc ON dc.task_id=t.id AND dc.tg_id=%s AND dc.claim_date=CURRENT_DATE AND t.kind='daily'
           WHERE t.active=TRUE ORDER BY t.id""",(uid,uid))
         tasks=q.fetchall()
-        q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,i.acquired_at,
+        q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,i.acquired_at,i.withdrawable,
           EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
           FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s AND i.status='active' ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
         inventory=q.fetchall()
@@ -465,7 +466,9 @@ def open_case(case_id:int, authorization: Optional[str]=Header(None)):
             gift=reward
             q.execute("UPDATE users SET best_gift_value=GREATEST(best_gift_value,%s) WHERE tg_id=%s",
                       (gift["virtual_value"],uid))
-            q.execute("INSERT INTO inventory(tg_id,gift_id) VALUES(%s,%s) RETURNING id",(uid,gift["id"]))
+            can_withdraw = case.get("category") != "custom_virtual"
+            q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,%s) RETURNING id",
+                      (uid,gift["id"],can_withdraw))
             inventory_id=q.fetchone()["id"]
             q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,%s,'gift')",
                       (uid,case_id,gift["id"]))
@@ -521,7 +524,7 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
     u=current_user(authorization); ensure_user(u); uid=int(u["id"])
     with db() as c,c.cursor() as q:
         q.execute("""SELECT i.id,g.name,g.virtual_value FROM inventory i JOIN gifts g ON g.id=i.gift_id
-          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' FOR UPDATE OF i""",(inventory_id,uid))
+          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND i.withdrawable=TRUE FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
         if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
         q.execute("SELECT 1 FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
@@ -667,6 +670,104 @@ def redeem_promo(body:PromoRedeem, authorization:Optional[str]=Header(None)):
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
         balance=q.fetchone()["balance"]
     return {"ok":True,"reward":promo["reward"],"balance":balance,"message":f"Промокод активирован! Начислено {promo['reward']} AC"}
+
+
+class CaseRewardInput(BaseModel):
+    gift_id: int = Field(gt=0)
+    chance: int = Field(gt=0, le=100)
+
+
+class CaseBuilderInput(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+    description: str = Field(default="", max_length=240)
+    price: int = Field(ge=0, le=1000000000)
+    emoji: str = Field(default="🎁", min_length=1, max_length=8)
+    rewards: list[CaseRewardInput] = Field(min_length=1, max_length=50)
+
+
+def validate_case_rewards(q, rewards):
+    total = sum(item.chance for item in rewards)
+    if total != 100:
+        raise HTTPException(400, "Сумма шансов всех подарков должна быть ровно 100%")
+    gift_ids = [item.gift_id for item in rewards]
+    if len(set(gift_ids)) != len(gift_ids):
+        raise HTTPException(400, "Один подарок нельзя добавить в кейс дважды")
+    q.execute("SELECT id FROM gifts WHERE id = ANY(%s)", (gift_ids,))
+    found = {row["id"] for row in q.fetchall()}
+    if found != set(gift_ids):
+        raise HTTPException(400, "Один или несколько подарков не найдены")
+
+
+@app.get("/api/admin/case-builder")
+def admin_case_builder(authorization: Optional[str] = Header(None)):
+    u = current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS:
+        raise HTTPException(403, "Доступ запрещён")
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT id,name,emoji,rarity,virtual_value,collectible FROM gifts ORDER BY collectible DESC,name")
+        gifts = q.fetchall()
+        q.execute("""SELECT id,name,description,price,emoji,active FROM cases
+                     WHERE category='custom_virtual' ORDER BY id DESC""")
+        cases = q.fetchall()
+        for case in cases:
+            q.execute("""SELECT g.id AS gift_id,g.name,g.emoji,cr.weight AS chance
+                         FROM case_rewards cr JOIN gifts g ON g.id=cr.gift_id
+                         WHERE cr.case_id=%s ORDER BY g.name""", (case["id"],))
+            case["rewards"] = q.fetchall()
+    return {"gifts": gifts, "cases": cases}
+
+
+@app.post("/api/admin/cases")
+def create_admin_case(body: CaseBuilderInput, authorization: Optional[str] = Header(None)):
+    u = current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS:
+        raise HTTPException(403, "Доступ запрещён")
+    with db() as c, c.cursor() as q:
+        validate_case_rewards(q, body.rewards)
+        q.execute("""INSERT INTO cases(name,description,price,emoji,active,category)
+                     VALUES(%s,%s,%s,%s,TRUE,'custom_virtual') RETURNING id""",
+                  (body.name.strip(), body.description.strip(), body.price, body.emoji))
+        case_id = q.fetchone()["id"]
+        for reward in body.rewards:
+            q.execute("""INSERT INTO case_rewards(case_id,gift_id,weight,reward_type,reward_amount)
+                         VALUES(%s,%s,%s,'gift',0)""",
+                      (case_id, reward.gift_id, reward.chance))
+    return {"ok": True, "id": case_id}
+
+
+@app.patch("/api/admin/cases/{case_id}")
+def update_admin_case(case_id: int, body: CaseBuilderInput,
+                      authorization: Optional[str] = Header(None)):
+    u = current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS:
+        raise HTTPException(403, "Доступ запрещён")
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT id FROM cases WHERE id=%s AND category='custom_virtual' FOR UPDATE", (case_id,))
+        if not q.fetchone():
+            raise HTTPException(404, "Авторский кейс не найден")
+        validate_case_rewards(q, body.rewards)
+        q.execute("""UPDATE cases SET name=%s,description=%s,price=%s,emoji=%s
+                     WHERE id=%s AND category='custom_virtual'""",
+                  (body.name.strip(), body.description.strip(), body.price, body.emoji, case_id))
+        q.execute("DELETE FROM case_rewards WHERE case_id=%s", (case_id,))
+        for reward in body.rewards:
+            q.execute("""INSERT INTO case_rewards(case_id,gift_id,weight,reward_type,reward_amount)
+                         VALUES(%s,%s,%s,'gift',0)""",
+                      (case_id, reward.gift_id, reward.chance))
+    return {"ok": True, "id": case_id}
+
+
+@app.delete("/api/admin/cases/{case_id}")
+def delete_admin_case(case_id: int, authorization: Optional[str] = Header(None)):
+    u = current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS:
+        raise HTTPException(403, "Доступ запрещён")
+    with db() as c, c.cursor() as q:
+        q.execute("""UPDATE cases SET active=FALSE
+                     WHERE id=%s AND category='custom_virtual' RETURNING id""", (case_id,))
+        if not q.fetchone():
+            raise HTTPException(404, "Авторский кейс не найден")
+    return {"ok": True}
 
 
 class CollectiblePriceUpdate(BaseModel):
