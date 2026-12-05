@@ -98,6 +98,13 @@ def init_db():
           unlocked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY(tg_id,achievement_key)
         );
+        CREATE TABLE IF NOT EXISTS referrals(
+          referred_id BIGINT PRIMARY KEY REFERENCES users(tg_id),
+          referrer_id BIGINT NOT NULL REFERENCES users(tg_id),
+          reward BIGINT NOT NULL DEFAULT 3 CHECK(reward > 0),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          CHECK(referred_id <> referrer_id)
+        );
         CREATE TABLE IF NOT EXISTS promo_codes(
           id BIGSERIAL PRIMARY KEY,
           code TEXT NOT NULL UNIQUE,
@@ -256,6 +263,37 @@ def ensure_user(u):
         q.execute("SELECT * FROM users WHERE tg_id=%s",(uid,))
         return q.fetchone()
 
+class ReferralStart(BaseModel):
+    user_id: int
+    referrer_id: int
+    username: Optional[str] = None
+    first_name: str = ""
+
+@app.post("/api/referrals/register")
+def register_referral(payload: ReferralStart, x_bot_token: Optional[str]=Header(None)):
+    if not BOT_TOKEN or not x_bot_token or not hmac.compare_digest(x_bot_token, BOT_TOKEN):
+        raise HTTPException(403, "Forbidden")
+    if payload.user_id <= 0 or payload.referrer_id <= 0 or payload.user_id == payload.referrer_id:
+        raise HTTPException(400, "Invalid referral")
+    with db() as c, c.cursor() as q:
+        # Referrer must exist; a placeholder row is safe if they have not opened the Mini App yet.
+        q.execute("INSERT INTO users(tg_id) VALUES(%s) ON CONFLICT(tg_id) DO NOTHING", (payload.referrer_id,))
+        q.execute("""INSERT INTO users(tg_id,username,first_name) VALUES(%s,%s,%s)
+                     ON CONFLICT(tg_id) DO NOTHING RETURNING tg_id""",
+                  (payload.user_id, payload.username, payload.first_name or ""))
+        new_user = q.fetchone()
+        if not new_user:
+            return {"ok": True, "rewarded": False, "reason": "already_registered"}
+        q.execute("""INSERT INTO referrals(referred_id,referrer_id,reward)
+                     VALUES(%s,%s,3) ON CONFLICT(referred_id) DO NOTHING RETURNING referred_id""",
+                  (payload.user_id, payload.referrer_id))
+        if not q.fetchone():
+            return {"ok": True, "rewarded": False, "reason": "already_referred"}
+        q.execute("UPDATE users SET balance=balance+3 WHERE tg_id=%s", (payload.referrer_id,))
+        q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,3,%s)",
+                  (payload.referrer_id, "Реферальное вознаграждение"))
+    return {"ok": True, "rewarded": True, "reward": 3}
+
 @app.get("/health")
 def health():
     return {"ok":True,"service":"ALASKA GIFTS"}
@@ -277,12 +315,15 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         inventory=q.fetchall()
         q.execute("SELECT COUNT(*) AS n FROM inventory WHERE tg_id=%s AND status='active'",(uid,)); gift_count=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s",(uid,)); opens=q.fetchone()["n"]
+        q.execute("SELECT COUNT(*) AS n, COALESCE(SUM(reward),0) AS earned FROM referrals WHERE referrer_id=%s",(uid,))
+        referral_stats=q.fetchone()
         q.execute("SELECT EXISTS(SELECT 1 FROM user_achievements WHERE tg_id=%s AND achievement_key='100_cases') AS unlocked",(uid,))
         achievement_unlocked=q.fetchone()["unlocked"]
         q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users ORDER BY balance DESC LIMIT 10")
         top=q.fetchall()
     return {"user":{"id":uid,"name":me["first_name"],"username":me["username"],"balance":me["balance"],
-      "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,"is_admin":uid in ADMIN_IDS},
+      "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,
+      "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],"is_admin":uid in ADMIN_IDS},
       "cases":cases,"tasks":tasks,"inventory":inventory,"rating":top,
       "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 50 AC","reward":50,"target":100,"unlocked":achievement_unlocked}}
 
