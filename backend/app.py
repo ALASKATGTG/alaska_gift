@@ -86,6 +86,58 @@ def init_db():
           result TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         """)
+        # Каталог подарков ALASKA GIFTS: обновляем по названию, не меняя существующие ID.
+        gift_catalog = [
+          ("Мишка","🧸","common",15),
+          ("Сердце","❤️","common",15),
+          ("Роза","🌹","common",25),
+          ("Торт","🎂","rare",50),
+          ("Букет цветов","💐","rare",50),
+          ("Ракета","🚀","rare",50),
+          ("Золотой кубок","🏆","epic",100),
+          ("Кольцо с бриллиантом","💍","epic",100),
+          ("Алмаз","💎","epic",100),
+          ("Шампанское","🍾","rare",50),
+        ]
+        gift_ids = {}
+        for name, emoji, rarity, value in gift_catalog:
+            q.execute("SELECT id FROM gifts WHERE name=%s ORDER BY id LIMIT 1",(name,))
+            row=q.fetchone()
+            if row:
+                gift_ids[name]=row["id"]
+                q.execute("UPDATE gifts SET emoji=%s,rarity=%s,virtual_value=%s WHERE id=%s",
+                          (emoji,rarity,value,row["id"]))
+            else:
+                q.execute("INSERT INTO gifts(name,emoji,rarity,virtual_value) VALUES(%s,%s,%s,%s) RETURNING id",
+                          (name,emoji,rarity,value))
+                gift_ids[name]=q.fetchone()["id"]
+
+        # Убираем устаревший демонстрационный кейс, сохраняя историю открытий.
+        q.execute("UPDATE cases SET active=FALSE WHERE name='Первый кейс'")
+        case_catalog = [
+          ("ХАЛЯВА","Лёгкий старт коллекции",25,"🎁",[
+            ("Мишка",30),("Сердце",40),("Букет цветов",10),("Роза",20)
+          ]),
+          ("СОЛИДНЫЙ","Подарки более высокой редкости",50,"💜",[
+            ("Мишка",30),("Роза",40),("Кольцо с бриллиантом",10),("Алмаз",10),("Золотой кубок",10)
+          ]),
+        ]
+        for name, description, price, emoji, rewards in case_catalog:
+            q.execute("SELECT id FROM cases WHERE name=%s ORDER BY id LIMIT 1",(name,))
+            row=q.fetchone()
+            if row:
+                cid=row["id"]
+                q.execute("UPDATE cases SET description=%s,price=%s,emoji=%s,active=TRUE WHERE id=%s",
+                          (description,price,emoji,cid))
+            else:
+                q.execute("INSERT INTO cases(name,description,price,emoji,active) VALUES(%s,%s,%s,%s,TRUE) RETURNING id",
+                          (name,description,price,emoji))
+                cid=q.fetchone()["id"]
+            q.execute("DELETE FROM case_rewards WHERE case_id=%s",(cid,))
+            for gift_name, chance in rewards:
+                q.execute("INSERT INTO case_rewards(case_id,gift_id,weight) VALUES(%s,%s,%s)",
+                          (cid,gift_ids[gift_name],chance))
+
         q.execute("SELECT COUNT(*) AS n FROM gifts")
         if q.fetchone()["n"] == 0:
             q.executemany("INSERT INTO gifts(name,emoji,rarity,virtual_value) VALUES(%s,%s,%s,%s)", [
