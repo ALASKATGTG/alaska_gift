@@ -20,7 +20,7 @@ DEFAULT_ORIGINS = ["https://alaska-gifts-frontend-production.up.railway.app"]
 ORIGINS = [x.strip() for x in os.getenv("FRONTEND_ORIGIN", "").split(",") if x.strip() and x.strip() != "*"]
 ORIGINS = list(dict.fromkeys(DEFAULT_ORIGINS + ORIGINS))
 app = FastAPI(title="ALASKA GIFTS API", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=list(dict.fromkeys(ORIGINS + ["null"])), allow_origin_regex=r"https://.*", allow_credentials=True, allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type", "X-Bot-Token", "Accept", "Origin"])
 
 def notify_admins_about_withdrawal(request_id, user_id, username, first_name, gift_name):
     if not BOT_TOKEN or not ADMIN_IDS:
