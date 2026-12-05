@@ -734,6 +734,13 @@ def init_staff_roles():
             assigned_by BIGINT NOT NULL,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
+        q.execute("""CREATE TABLE IF NOT EXISTS admin_roles(
+            tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,
+            assigned_by BIGINT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""")
+        q.execute("SELECT tg_id FROM admin_roles")
+        ADMIN_IDS.update(int(row["tg_id"]) for row in q.fetchall())
 
 def staff_has_permission(user, permission):
     uid=int(user["id"])
@@ -741,6 +748,51 @@ def staff_has_permission(user, permission):
     with db() as c, c.cursor() as q:
         q.execute("SELECT permissions FROM staff_roles WHERE tg_id=%s",(uid,)); row=q.fetchone()
     return bool(row and permission in (row.get("permissions") or []))
+
+@app.post("/api/bot/staff/admin")
+def bot_manage_admin(body:dict, x_bot_token:Optional[str]=Header(None)):
+    if not BOT_TOKEN or not x_bot_token or not hmac.compare_digest(x_bot_token,BOT_TOKEN):
+        raise HTTPException(403,"Доступ бота запрещён")
+    actor=int(body.get("actor_id") or 0); target=int(body.get("target_id") or 0)
+    action=str(body.get("action") or "")
+    if actor!=CREATOR_ID or not CREATOR_ID:
+        raise HTTPException(403,"Назначать администраторов может только создатель")
+    if target<=0 or target==CREATOR_ID: raise HTTPException(400,"Некорректный ID пользователя")
+    if action not in ("add","remove"): raise HTTPException(400,"Некорректное действие")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(target,))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь ещё не запускал ALASKA GIFTS")
+        if action=="add":
+            q.execute("INSERT INTO admin_roles(tg_id,assigned_by) VALUES(%s,%s) ON CONFLICT(tg_id) DO NOTHING",(target,actor))
+            ADMIN_IDS.add(target)
+            q.execute("DELETE FROM staff_roles WHERE tg_id=%s",(target,))
+        else:
+            q.execute("DELETE FROM admin_roles WHERE tg_id=%s",(target,))
+            ADMIN_IDS.discard(target)
+    return {"ok":True,"action":action,"user_id":target}
+
+@app.post("/api/bot/staff/moderator")
+def bot_manage_moderator(body:dict, x_bot_token:Optional[str]=Header(None)):
+    if not BOT_TOKEN or not x_bot_token or not hmac.compare_digest(x_bot_token,BOT_TOKEN):
+        raise HTTPException(403,"Доступ бота запрещён")
+    actor=int(body.get("actor_id") or 0); target=int(body.get("target_id") or 0)
+    action=str(body.get("action") or "")
+    if actor not in ADMIN_IDS: raise HTTPException(403,"Назначать модераторов может только администратор")
+    if target<=0 or target in ADMIN_IDS or target==CREATOR_ID: raise HTTPException(400,"Нельзя назначить модератором администратора")
+    if action not in ("add","remove"): raise HTTPException(400,"Некорректное действие")
+    permissions=body.get("permissions") or ["chat_reports","user_moderation","view_users"]
+    allowed={"chat_reports","user_moderation","view_users","profile_labels"}
+    if action=="add" and (not isinstance(permissions,list) or not permissions or any(p not in allowed for p in permissions)):
+        raise HTTPException(400,"Недопустимые права модератора")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(target,))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь ещё не запускал ALASKA GIFTS")
+        if action=="remove": q.execute("DELETE FROM staff_roles WHERE tg_id=%s",(target,))
+        else:
+            q.execute("""INSERT INTO staff_roles(tg_id,permissions,assigned_by) VALUES(%s,%s::jsonb,%s)
+                         ON CONFLICT(tg_id) DO UPDATE SET permissions=EXCLUDED.permissions,assigned_by=EXCLUDED.assigned_by,updated_at=NOW()""",
+                      (target,json.dumps(permissions),actor))
+    return {"ok":True,"action":action,"user_id":target,"permissions":permissions if action=="add" else []}
 
 @app.get("/api/admin/moderators")
 def list_moderators(authorization:Optional[str]=Header(None)):
