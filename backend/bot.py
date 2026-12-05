@@ -68,6 +68,21 @@ async def register_referral(message: Message, referrer_id: int):
 @dp.message(CommandStart())
 @dp.message(Command("app"))
 async def start(message: Message):
+    if message.from_user:
+        def check_block():
+            request = urllib.request.Request(
+                f"{API_URL}/api/bot/user-status/{message.from_user.id}",
+                headers={"X-Bot-Token": TOKEN},
+            )
+            with urllib.request.urlopen(request, timeout=8) as response:
+                return json.loads(response.read().decode("utf-8"))
+        try:
+            status = await asyncio.to_thread(check_block)
+            if status.get("blocked"):
+                await message.answer("⛔ Твой аккаунт заблокирован администрацией ALASKA GIFTS.\nПричина: " + (status.get("reason") or "не указана"))
+                return
+        except Exception as exc:
+            print(f"User block status check failed: {exc}")
     args = (message.text or "").split(maxsplit=1)
     referral_rewarded = False
     if len(args) > 1 and args[0].split("@")[0] == "/start":
