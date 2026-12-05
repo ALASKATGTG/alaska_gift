@@ -87,6 +87,7 @@ def init_db():
           rarity TEXT NOT NULL DEFAULT 'common', virtual_value BIGINT NOT NULL DEFAULT 0
         );
         ALTER TABLE gifts ADD COLUMN IF NOT EXISTS collectible BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE gifts ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE;
         CREATE TABLE IF NOT EXISTS cases(
           id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
           price BIGINT NOT NULL CHECK(price >= 0), emoji TEXT NOT NULL DEFAULT '🎁', active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -253,10 +254,10 @@ def init_db():
                              VALUES(%s,%s,'collectible',0,TRUE) RETURNING id""",(name,emoji))
                 collectible_ids[name] = q.fetchone()["id"]
 
-        # Цена виртуального подарка «Корона» — 100 AC.
-        # Делаем его доступным для управления в разделе коллекционных цен.
-        q.execute("""UPDATE gifts SET virtual_value=100,collectible=TRUE,rarity='collectible'
-                     WHERE name='Корона'""")
+        # Полностью отключаем подарок «Корона»: убираем из кейсов и всех каталогов.
+        q.execute("UPDATE gifts SET active=FALSE WHERE name='Корона'")
+        q.execute("""DELETE FROM case_rewards
+                     WHERE gift_id IN (SELECT id FROM gifts WHERE name='Корона')""")
 
         # Старые демонстрационные коллекционные кейсы больше не создаём.
         # Переводим прежние 10 кейсов в архив, чтобы администратор создал свои через панель.
@@ -286,7 +287,7 @@ def init_db():
         if q.fetchone()["n"] == 0:
             q.executemany("INSERT INTO gifts(name,emoji,rarity,virtual_value) VALUES(%s,%s,%s,%s)", [
               ("Мишка","🧸","common",100),("Сердце","❤️","common",120),("Роза","🌹","rare",250),
-              ("Алмаз","💎","epic",600),("Корона","👑","legendary",1200)])
+              ("Алмаз","💎","epic",600)])
         q.execute("SELECT COUNT(*) AS n FROM cases")
         if q.fetchone()["n"] == 0:
             q.execute("INSERT INTO cases(name,description,price,emoji) VALUES(%s,%s,%s,%s) RETURNING id",
@@ -402,9 +403,10 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         tasks=q.fetchall()
         q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,i.acquired_at,i.withdrawable,
           EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
-          FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s AND i.status='active' ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
+          FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
         inventory=q.fetchall()
-        q.execute("SELECT COUNT(*) AS n FROM inventory WHERE tg_id=%s AND status='active'",(uid,)); gift_count=q.fetchone()["n"]
+        q.execute("""SELECT COUNT(*) AS n FROM inventory i JOIN gifts g ON g.id=i.gift_id
+                     WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE""",(uid,)); gift_count=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s",(uid,)); opens=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n, COALESCE(SUM(reward),0) AS earned FROM referrals WHERE referrer_id=%s",(uid,))
         referral_stats=q.fetchone()
@@ -431,7 +433,8 @@ def get_case_details(case_id: int, authorization: Optional[str] = Header(None)):
                             cr.weight AS weight,cr.reward_type,cr.reward_amount
                      FROM case_rewards cr
                      LEFT JOIN gifts g ON g.id=cr.gift_id
-                     WHERE cr.case_id=%s ORDER BY cr.weight DESC,g.name""", (case_id,))
+                     WHERE cr.case_id=%s AND (g.active=TRUE OR cr.reward_type='balance')
+                     ORDER BY cr.weight DESC,g.name""", (case_id,))
         rewards = q.fetchall()
         total = sum(int(item["weight"]) for item in rewards)
         for item in rewards:
@@ -450,7 +453,8 @@ def open_case(case_id:int, authorization: Optional[str]=Header(None)):
         if balance < case["price"]: raise HTTPException(400,"Недостаточно AC")
         q.execute("""SELECT g.id,g.name,g.emoji,g.rarity,g.virtual_value,cr.weight,
                             cr.reward_type,cr.reward_amount
-          FROM case_rewards cr LEFT JOIN gifts g ON g.id=cr.gift_id WHERE cr.case_id=%s""",(case_id,))
+          FROM case_rewards cr LEFT JOIN gifts g ON g.id=cr.gift_id
+          WHERE cr.case_id=%s AND (g.active=TRUE OR cr.reward_type='balance')""",(case_id,))
         rewards=q.fetchall()
         if not rewards: raise HTTPException(409,"В кейсе пока нет наград")
         import random
@@ -530,7 +534,7 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
     u=current_user(authorization); ensure_user(u); uid=int(u["id"])
     with db() as c,c.cursor() as q:
         q.execute("""SELECT i.id,g.name,g.virtual_value FROM inventory i JOIN gifts g ON g.id=i.gift_id
-          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' FOR UPDATE OF i""",(inventory_id,uid))
+          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
         if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
         q.execute("SELECT 1 FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
@@ -548,7 +552,7 @@ def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header
     with db() as c,c.cursor() as q:
         q.execute("""SELECT i.id,i.gift_id,g.name,u.username,u.first_name
           FROM inventory i JOIN gifts g ON g.id=i.gift_id JOIN users u ON u.tg_id=i.tg_id
-          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND i.withdrawable=TRUE FOR UPDATE OF i""",(inventory_id,uid))
+          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND i.withdrawable=TRUE AND g.active=TRUE FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
         if not item: raise HTTPException(404,"Этот виртуальный предмет нельзя вывести")
         q.execute("""INSERT INTO gift_withdrawals(inventory_id,tg_id,gift_id)
@@ -698,7 +702,7 @@ def validate_case_rewards(q, rewards):
     gift_ids = [item.gift_id for item in rewards]
     if len(set(gift_ids)) != len(gift_ids):
         raise HTTPException(400, "Один подарок нельзя добавить в кейс дважды")
-    q.execute("SELECT id FROM gifts WHERE id = ANY(%s)", (gift_ids,))
+    q.execute("SELECT id FROM gifts WHERE id = ANY(%s) AND active=TRUE", (gift_ids,))
     found = {row["id"] for row in q.fetchall()}
     if found != set(gift_ids):
         raise HTTPException(400, "Один или несколько подарков не найдены")
@@ -710,7 +714,7 @@ def admin_case_builder(authorization: Optional[str] = Header(None)):
     if int(u["id"]) not in ADMIN_IDS:
         raise HTTPException(403, "Доступ запрещён")
     with db() as c, c.cursor() as q:
-        q.execute("SELECT id,name,emoji,rarity,virtual_value,collectible FROM gifts ORDER BY collectible DESC,name")
+        q.execute("SELECT id,name,emoji,rarity,virtual_value,collectible FROM gifts WHERE active=TRUE ORDER BY collectible DESC,name")
         gifts = q.fetchall()
         q.execute("""SELECT id,name,description,price,emoji,active FROM cases
                      WHERE category='custom_virtual' ORDER BY id DESC""")
@@ -798,7 +802,7 @@ def admin_collectible_gifts(authorization:Optional[str]=Header(None)):
     if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
     with db() as c,c.cursor() as q:
         q.execute("""SELECT id,name,emoji,virtual_value FROM gifts
-                     WHERE collectible=TRUE ORDER BY name""")
+                     WHERE collectible=TRUE AND active=TRUE ORDER BY name""")
         return {"gifts":q.fetchall()}
 
 @app.patch("/api/admin/collectible-gifts/{gift_id}")
@@ -808,7 +812,7 @@ def update_collectible_price(gift_id:int, body:CollectiblePriceUpdate,
     if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
     with db() as c,c.cursor() as q:
         q.execute("""UPDATE gifts SET virtual_value=%s
-                     WHERE id=%s AND collectible=TRUE
+                     WHERE id=%s AND collectible=TRUE AND active=TRUE
                      RETURNING id,name,emoji,virtual_value""",(body.virtual_value,gift_id))
         gift=q.fetchone()
         if not gift: raise HTTPException(404,"Коллекционный подарок не найден")
