@@ -1836,6 +1836,36 @@ def claim_season_pass(body:dict,authorization: Optional[str]=Header(None)):
         add_app_notice(q,uid,"season_pass","Награда сезона получена",f"Открыта награда за {milestone} открытий кейсов.")
     return {"ok":True,"reward":rewards[milestone]}
 
+
+@app.get("/api/leagues")
+def get_player_league(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT (date_trunc('week',CURRENT_DATE)::date) AS week_start")
+        week=q.fetchone()["week_start"]
+        q.execute("""SELECT u.tg_id,u.username,u.first_name,u.alaska_id,u.total_exp,
+                     COALESCE(SUM(-l.amount) FILTER (WHERE l.amount<0 AND l.created_at>=date_trunc('week',NOW())),0) AS weekly_exp,
+                     (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
+                     FROM users u LEFT JOIN ledger l ON l.tg_id=u.tg_id
+                     WHERE u.is_blocked=FALSE GROUP BY u.tg_id
+                     ORDER BY u.total_exp DESC LIMIT 500""")
+        rows=q.fetchall()
+    tiers=[("Бронза","🥉",1,4),("Серебро","🥈",5,9),("Золото","🥇",10,24),("Платина","🏆",25,49),("Алмаз","💎",50,999999)]
+    for row in rows:
+        row.update(level_from_exp(row["total_exp"]))
+        row["weekly_exp"]=int(row["weekly_exp"] or 0)
+        row["gift_count"]=int(row["gift_count"] or 0)
+        tier=next(t for t in tiers if t[2]<=row["level"]<=t[3])
+        row["league"]=tier[0]; row["league_icon"]=tier[1]
+    me=next((x for x in rows if int(x["tg_id"])==uid),None)
+    if not me:
+        raise HTTPException(404,"Профиль не найден")
+    board=sorted([x for x in rows if x["league"]==me["league"]],key=lambda x:(x["weekly_exp"],x["total_exp"]),reverse=True)
+    for i,x in enumerate(board,1): x["rank"]=i
+    return {"week_start":str(week),"league":me["league"],"league_icon":me["league_icon"],"level":me["level"],
+            "weekly_exp":me["weekly_exp"],"rank":next((x["rank"] for x in board if int(x["tg_id"])==uid),None),
+            "leaderboard":board[:50],"tiers":[{"name":t[0],"icon":t[1],"min_level":t[2],"max_level":t[3]} for t in tiers]}
+
 @app.get("/api/tournaments")
 def get_weekly_tournament(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); uid=int(u["id"])
