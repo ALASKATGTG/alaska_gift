@@ -228,3 +228,5 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .admin-box select[multiple],.admin-box textarea{width:100%;min-height:44px;background:#100b17;border:1px solid #3b2a4b;border-radius:10px;padding:10px;color:#f6f2ff;font:inherit;font-size:11px}
 .admin-box select[multiple]{min-height:90px}
 .admin-box textarea{resize:vertical;min-height:70px}
+
+.collection-missing{opacity:.52;filter:saturate(.55)}
