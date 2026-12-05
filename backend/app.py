@@ -25,18 +25,18 @@ def notify_admins_about_withdrawal(request_id, user_id, username, first_name, gi
     user_label = f"@{html.escape(username)}" if username else "username не указан"
     gift_label = html.escape(gift_name or "Подарок")
     message = (
-        "🔔 <b>Новая заявка на вывод подарка!</b>\n\n"
+        "🔔 <b>Новая заявка на виртуальную операцию с подарком!</b>\n\n"
         f"🎁 Подарок: <b>{gift_label}</b>\n"
         f"👤 Пользователь: {display_name}\n"
         f"🔗 {user_label}\n"
         f"🆔 Telegram ID: <code>{user_id}</code>\n"
         f"📄 Заявка №<code>{request_id}</code>\n\n"
-        "Открой ALASKA GIFTS → Админ → Заявки на вывод, чтобы обработать её."
+        "Это виртуальная заявка внутри ALASKA GIFTS; реальная передача Telegram-подарка не выполняется."
     )
     keyboard = {
         "inline_keyboard": [
             [
-                {"text": "✅ Вывод отправлен", "callback_data": f"wd:complete:{request_id}"},
+                {"text": "✅ Принять заявку", "callback_data": f"wd:complete:{request_id}"},
                 {"text": "❌ Отклонить", "callback_data": f"wd:reject:{request_id}"}
             ],
             [{"text": "👤 Открыть профиль пользователя", "url": f"tg://user?id={user_id}"}]
@@ -586,9 +586,9 @@ def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header
     with db() as c,c.cursor() as q:
         q.execute("""SELECT i.id,i.gift_id,g.name,u.username,u.first_name
           FROM inventory i JOIN gifts g ON g.id=i.gift_id JOIN users u ON u.tg_id=i.tg_id
-          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND i.withdrawable=TRUE AND g.active=TRUE FOR UPDATE OF i""",(inventory_id,uid))
+          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
-        if not item: raise HTTPException(404,"Этот виртуальный предмет нельзя вывести")
+        if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
         q.execute("""INSERT INTO gift_withdrawals(inventory_id,tg_id,gift_id)
           VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",(inventory_id,uid,item["gift_id"]))
         created=q.fetchone()
