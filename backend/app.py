@@ -308,6 +308,16 @@ def init_db():
           tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,
           title_id BIGINT REFERENCES cosmetic_items(id), frame_id BIGINT REFERENCES cosmetic_items(id)
         );
+        CREATE TABLE IF NOT EXISTS season_pass_levels(
+          season_id BIGINT NOT NULL REFERENCES seasonal_events(id) ON DELETE CASCADE,
+          level INTEGER NOT NULL CHECK(level BETWEEN 1 AND 200),
+          title TEXT NOT NULL,
+          reward_type TEXT NOT NULL CHECK(reward_type IN ('ac','exp','title','frame')),
+          reward_value BIGINT NOT NULL DEFAULT 0 CHECK(reward_value>=0),
+          reward_name TEXT NOT NULL DEFAULT '',
+          reward_icon TEXT NOT NULL DEFAULT '🎁',
+          PRIMARY KEY(season_id,level)
+        );
         CREATE TABLE IF NOT EXISTS season_pass_claims(
           tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
           season_id BIGINT NOT NULL REFERENCES seasonal_events(id) ON DELETE CASCADE,
@@ -1818,45 +1828,109 @@ def equip_profile_cosmetic(body:dict,authorization: Optional[str]=Header(None)):
         q.execute(f"UPDATE user_equipped_cosmetics SET {column}=%s WHERE tg_id=%s",(item_id,uid))
     return {"ok":True}
 
+
 @app.get("/api/season/pass")
 def get_season_pass(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); uid=int(u["id"])
     with db() as c,c.cursor() as q:
         q.execute("""SELECT id,title,starts_at,ends_at FROM seasonal_events WHERE active=TRUE
-                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW()) ORDER BY id DESC LIMIT 1""")
+                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW())
+                     ORDER BY id DESC LIMIT 1""")
         season=q.fetchone()
-        if not season: return {"season":None,"progress":0,"milestones":[]}
-        q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s AND created_at>=COALESCE(%s,'-infinity'::timestamptz)",(uid,season["starts_at"]))
+        if not season: return {"season":None,"progress":0,"max_level":0,"levels":[],"milestones":[]}
+        q.execute("""SELECT COUNT(*) AS n FROM case_history
+                     WHERE tg_id=%s AND created_at>=COALESCE(%s,'-infinity'::timestamptz)
+                     AND (%s IS NULL OR created_at<=%s)""",(uid,season["starts_at"],season["ends_at"],season["ends_at"]))
         progress=int(q.fetchone()["n"])
         q.execute("SELECT milestone FROM season_pass_claims WHERE tg_id=%s AND season_id=%s",(uid,season["id"]))
         claimed={int(x["milestone"]) for x in q.fetchall()}
-    rewards=[{"milestone":5,"label":"Старт сезона","reward":"100 AC","type":"ac","value":100},{"milestone":10,"label":"Активный участник","reward":"150 AC","type":"ac","value":150},{"milestone":15,"label":"Сезонный титул","reward":"❄ Зимний исследователь","type":"title","value":"Зимний исследователь"},{"milestone":20,"label":"Коллекционер","reward":"200 AC","type":"ac","value":200},{"milestone":25,"label":"Зимняя рамка","reward":"❄","type":"frame","value":"Зимняя рамка"}]
-    for x in rewards: x["claimed"]=x["milestone"] in claimed; x["unlocked"]=progress>=x["milestone"]
-    return {"season":season,"progress":progress,"milestones":rewards}
+        q.execute("""SELECT level,title,reward_type,reward_value,reward_name,reward_icon
+                     FROM season_pass_levels WHERE season_id=%s ORDER BY level""",(season["id"],))
+        levels=q.fetchall()
+    for x in levels:
+        x["claimed"]=int(x["level"]) in claimed
+        x["unlocked"]=progress>=int(x["level"])
+        kind=x["reward_type"]; value=int(x["reward_value"] or 0)
+        x["reward"]=f"{value} AC" if kind=="ac" else (f"{value} EXP" if kind=="exp" else f'{x["reward_icon"]} {x["reward_name"]}')
+    return {"season":season,"progress":progress,"max_level":len(levels),"levels":levels,"milestones":levels}
+
+
+@app.post("/api/admin/season/pass")
+def configure_season_pass(body:dict,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    levels=body.get("levels") or []
+    if not isinstance(levels,list) or not 1<=len(levels)<=200:
+        raise HTTPException(400,"Укажи от 1 до 200 уровней пропуска")
+    clean=[]
+    for i,item in enumerate(levels,1):
+        try: level=int(item.get("level",i))
+        except Exception: raise HTTPException(400,"Некорректный номер уровня")
+        title=str(item.get("title") or "").strip()
+        kind=str(item.get("reward_type") or "ac")
+        reward_name=str(item.get("reward_name") or "").strip()
+        icon=str(item.get("reward_icon") or "🎁").strip()[:8]
+        try: value=int(item.get("reward_value") or 0)
+        except Exception: raise HTTPException(400,"Награда должна быть целым числом")
+        if level!=i: raise HTTPException(400,"Уровни должны идти подряд, начиная с 1")
+        if not title or len(title)>80: raise HTTPException(400,f"Укажи название для уровня {level}")
+        if kind not in ("ac","exp","title","frame"): raise HTTPException(400,"Неизвестный тип награды")
+        if kind in ("ac","exp") and not 0<=value<=100000: raise HTTPException(400,"Количество AC/EXP должно быть от 0 до 100000")
+        if kind in ("title","frame") and (not reward_name or len(reward_name)>48): raise HTTPException(400,"Укажи название оформления")
+        clean.append((level,title,kind,value,reward_name,icon))
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT id FROM seasonal_events WHERE active=TRUE
+                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW())
+                     ORDER BY id DESC LIMIT 1""")
+        season=q.fetchone()
+        if not season: raise HTTPException(400,"Сначала создай и активируй сезон")
+        sid=season["id"]
+        q.execute("SELECT COUNT(*) AS n FROM season_pass_claims WHERE season_id=%s",(sid,))
+        if int(q.fetchone()["n"]):
+            raise HTTPException(409,"Нельзя менять пропуск после получения игроками наград")
+        q.execute("DELETE FROM season_pass_levels WHERE season_id=%s",(sid,))
+        for level,title,kind,value,name,icon in clean:
+            q.execute("""INSERT INTO season_pass_levels(season_id,level,title,reward_type,reward_value,reward_name,reward_icon)
+                         VALUES(%s,%s,%s,%s,%s,%s,%s)""",(sid,level,title,kind,value,name,icon))
+    return {"ok":True,"levels":len(clean)}
+
 
 @app.post("/api/season/pass/claim")
 def claim_season_pass(body:dict,authorization: Optional[str]=Header(None)):
-    u=current_user(authorization); uid=int(u["id"]); milestone=int(body.get("milestone") or 0)
-    rewards={5:("ac",100),10:("ac",150),15:("title","Зимний исследователь"),20:("ac",200),25:("frame","Зимняя рамка")}
-    if milestone not in rewards: raise HTTPException(400,"Неизвестная награда")
+    u=current_user(authorization); uid=int(u["id"])
+    try: level=int(body.get("level") or body.get("milestone") or 0)
+    except Exception: raise HTTPException(400,"Некорректный уровень")
     with db() as c,c.cursor() as q:
-        q.execute("""SELECT id,starts_at FROM seasonal_events WHERE active=TRUE
-                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW()) ORDER BY id DESC LIMIT 1"""); season=q.fetchone()
+        q.execute("""SELECT id,starts_at,ends_at FROM seasonal_events WHERE active=TRUE
+                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW())
+                     ORDER BY id DESC LIMIT 1""")
+        season=q.fetchone()
         if not season: raise HTTPException(404,"Сейчас нет активного сезона")
-        q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s AND created_at>=COALESCE(%s,'-infinity'::timestamptz)",(uid,season["starts_at"]))
-        if int(q.fetchone()["n"])<milestone: raise HTTPException(400,"Сначала выполни условие награды")
-        q.execute("INSERT INTO season_pass_claims(tg_id,season_id,milestone) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING milestone",(uid,season["id"],milestone))
+        q.execute("""SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s
+                     AND created_at>=COALESCE(%s,'-infinity'::timestamptz)
+                     AND (%s IS NULL OR created_at<=%s)""",(uid,season["starts_at"],season["ends_at"],season["ends_at"]))
+        if int(q.fetchone()["n"])<level: raise HTTPException(400,"Сначала открой нужное количество кейсов для этого уровня")
+        q.execute("""SELECT level,title,reward_type,reward_value,reward_name,reward_icon
+                     FROM season_pass_levels WHERE season_id=%s AND level=%s""",(season["id"],level))
+        reward=q.fetchone()
+        if not reward: raise HTTPException(404,"Такого уровня в пропуске нет")
+        q.execute("INSERT INTO season_pass_claims(tg_id,season_id,milestone) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING milestone",(uid,season["id"],level))
         if not q.fetchone(): raise HTTPException(409,"Эта награда уже получена")
-        kind,value=rewards[milestone]
+        kind=reward["reward_type"]; value=int(reward["reward_value"] or 0)
         if kind=="ac":
-            q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(value,uid)); q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,value,"Награда сезонного пропуска"))
+            q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(value,uid))
+            if value: q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,value,"Награда сезонного пропуска"))
+        elif kind=="exp":
+            q.execute("UPDATE users SET total_exp=total_exp+%s WHERE tg_id=%s",(value,uid))
         else:
-            q.execute("SELECT id FROM cosmetic_items WHERE kind=%s AND title=%s AND active=TRUE",(kind,value)); item=q.fetchone()
-            if not item:
-                q.execute("INSERT INTO cosmetic_items(kind,title,icon,description,unlock_level) VALUES(%s,%s,%s,%s,1) RETURNING id",(kind,value,"❄" if kind=="frame" else "✦","Награда сезонного пропуска")); item=q.fetchone()
-            q.execute("INSERT INTO user_cosmetics(tg_id,cosmetic_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,item["id"]))
-        add_app_notice(q,uid,"season_pass","Награда сезона получена",f"Открыта награда за {milestone} открытий кейсов.")
-    return {"ok":True,"reward":rewards[milestone]}
+            q.execute("""INSERT INTO cosmetic_items(kind,title,icon,description,unlock_level,active,price_ac)
+                         VALUES(%s,%s,%s,%s,1,TRUE,100)
+                         ON CONFLICT DO NOTHING""",(kind,reward["reward_name"],reward["reward_icon"],"Награда сезонного пропуска"))
+            q.execute("SELECT id FROM cosmetic_items WHERE kind=%s AND title=%s AND active=TRUE ORDER BY id DESC LIMIT 1",(kind,reward["reward_name"]))
+            item=q.fetchone()
+            if item: q.execute("INSERT INTO user_cosmetics(tg_id,cosmetic_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,item["id"]))
+        add_app_notice(q,uid,"season_pass","Награда сезона получена",f'Уровень {level}: {reward["title"]}.')
+    return {"ok":True,"level":level,"title":reward["title"],"reward_type":kind,"reward_value":value,"reward_name":reward["reward_name"]}
 
 
 @app.get("/api/leagues")
