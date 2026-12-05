@@ -8,7 +8,8 @@ from aiogram.types import (
     WebAppInfo,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
-    MenuButtonWebApp,
+    MenuButtonDefault,
+    ReplyKeyboardRemove,
 )
 from dotenv import load_dotenv
 
@@ -35,6 +36,9 @@ def app_keyboard() -> InlineKeyboardMarkup:
 
 @dp.message(CommandStart())
 async def start(message: Message):
+    # Убираем старую постоянную клавиатуру, если она осталась у пользователя.
+    await message.answer("Меню обновлено.", reply_markup=ReplyKeyboardRemove())
+
     if not WEBAPP_URL:
         await message.answer("ALASKA GIFTS ещё настраивается. Попробуй позже.")
         return
@@ -55,13 +59,8 @@ async def main():
 
     bot = Bot(TOKEN)
 
-    # Устанавливаем постоянную кнопку запуска Mini App в меню чата.
-    await bot.set_chat_menu_button(
-        menu_button=MenuButtonWebApp(
-            text="ALASKA GIFTS",
-            web_app=WebAppInfo(url=WEBAPP_URL),
-        )
-    )
+    # Возвращаем стандартное меню Telegram без отдельной кнопки под полем ввода.
+    await bot.set_chat_menu_button(menu_button=MenuButtonDefault())
 
     await dp.start_polling(bot)
 
