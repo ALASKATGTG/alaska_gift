@@ -1636,3 +1636,16 @@ def list_achievements(authorization: Optional[str]=Header(None)):
         rows=q.fetchall()
     titles={"first_case":"Первый кейс","cases_10_exp":"10 открытий","cases_50_exp":"50 открытий","cases_100_exp":"100 открытий","cases_500_exp":"500 открытий","friend_1":"Первый друг","friends_10":"10 друзей","friends_50":"50 друзей","gifts_10":"10 подарков в коллекции","gifts_50":"50 подарков в коллекции","gifts_100":"100 подарков в коллекции","level_5":"Уровень 5","level_10":"Уровень 10","level_25":"Уровень 25","level_50":"Уровень 50"}
     return {"achievements":[{"key":x["achievement_key"],"title":titles.get(x["achievement_key"],x["achievement_key"]),"reward":x["reward"],"unlocked_at":x["unlocked_at"]} for x in rows]}
+
+@app.get("/api/collection")
+def get_collection(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT g.id,g.name,g.emoji,g.rarity,g.virtual_value,
+                     COUNT(i.id) FILTER (WHERE i.status='active') AS owned
+                     FROM gifts g LEFT JOIN inventory i ON i.gift_id=g.id AND i.tg_id=%s
+                     WHERE g.active=TRUE AND g.collectible=TRUE
+                       AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')
+                     GROUP BY g.id ORDER BY g.name""",(uid,))
+        items=q.fetchall()
+    return {"items":items,"total_owned":sum(int(x["owned"]) for x in items),"unique_owned":sum(1 for x in items if int(x["owned"])>0),"catalog_total":len(items)}
