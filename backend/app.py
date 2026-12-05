@@ -621,8 +621,10 @@ def upgrade_inventory_gift(inventory_id:int, body:dict, authorization:Optional[s
         target_value=int(target["virtual_value"])
         if source_value<=0:
             raise HTTPException(400,"У исходного подарка не задана стоимость")
-        # Вероятность снижена вдвое; жёсткий потолок — 37,5%.
-        chance_bp=min(3750,(source_value*5000)//target_value)
+        # Базовый шанс рассчитывается по соотношению стоимостей (потолок 75%).
+        base_chance_bp=min(7500,(source_value*10000)//target_value)
+        # Фактический шанс вдвое ниже базового.
+        chance_bp=base_chance_bp//2
         success=secrets.randbelow(10000)<chance_bp
         q.execute("""INSERT INTO gift_upgrade_history
                      (tg_id,source_inventory_id,source_gift_id,target_gift_id,source_value,target_value,chance_basis_points,success)
@@ -638,7 +640,8 @@ def upgrade_inventory_gift(inventory_id:int, body:dict, authorization:Optional[s
             new_inventory_id=None
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
         balance=q.fetchone()["balance"]
-    return {"ok":True,"success":success,"chance":round(chance_bp/100,2),
+    return {"ok":True,"success":success,"base_chance":round(base_chance_bp/100,2),
+            "chance":round(chance_bp/100,2),
             "source_name":source["name"],"source_emoji":source["emoji"],
             "target_name":target["name"],"target_emoji":target["emoji"],
             "target_value":target_value,"inventory_id":new_inventory_id,"balance":balance,
