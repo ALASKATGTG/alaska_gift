@@ -30,18 +30,18 @@ def notify_admins_about_withdrawal(request_id, user_id, username, first_name, gi
     user_label = f"@{html.escape(username)}" if username else "username не указан"
     gift_label = html.escape(gift_name or "Подарок")
     message = (
-        "🔔 <b>Новая заявка на вывод Telegram-подарка!</b>\n\n"
+        "🧪 <b>Демо-заявка на получение подарка</b>\n\n"
         f"🎁 Подарок: <b>{gift_label}</b>\n"
         f"👤 Пользователь: {display_name}\n"
         f"🔗 {user_label}\n"
         f"🆔 Telegram ID: <code>{user_id}</code>\n"
         f"📄 Заявка №<code>{request_id}</code>\n\n"
-        "После ручной отправки подарка администратор подтверждает выполнение заявки."
+        "Выбери решение. Это только демонстрация: подарок не отправляется и не передаётся."
     )
     keyboard = {
         "inline_keyboard": [
             [
-                {"text": "✅ Подарок отправлен", "callback_data": f"wd:complete:{request_id}"},
+                {"text": "✅ Принять (демо)", "callback_data": f"wd:complete:{request_id}"},
                 {"text": "❌ Отклонить", "callback_data": f"wd:reject:{request_id}"}
             ],
             [{"text": "👤 Открыть профиль пользователя", "url": f"tg://user?id={user_id}"}]
@@ -204,9 +204,6 @@ def init_db():
         );
         CREATE UNIQUE INDEX IF NOT EXISTS one_pending_withdrawal_per_item
           ON gift_withdrawals(inventory_id) WHERE status='pending';
-        UPDATE gift_withdrawals
-        SET status='rejected', processed_at=NOW()
-        WHERE status='pending';
         CREATE TABLE IF NOT EXISTS tasks(
           id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
           reward BIGINT NOT NULL CHECK(reward > 0), kind TEXT NOT NULL DEFAULT 'manual',
@@ -1284,19 +1281,78 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
 
 @app.post("/api/inventory/{inventory_id}/withdraw")
 def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header(None)):
-    raise HTTPException(410, "Вывод подарков отключён. Доступна только продажа за виртуальные AC.")
+    user=current_user(authorization); ensure_user(user); uid=int(user["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT i.id,i.withdrawable,g.id AS gift_id,g.name
+                     FROM inventory i JOIN gifts g ON g.id=i.gift_id
+                     WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE
+                     FOR UPDATE OF i""",(inventory_id,uid))
+        item=q.fetchone()
+        if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
+        if not item["withdrawable"]: raise HTTPException(400,"Для этого виртуального предмета заявка недоступна")
+        q.execute("SELECT id FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
+        if q.fetchone(): raise HTTPException(409,"Заявка на этот подарок уже рассматривается")
+        q.execute("""INSERT INTO gift_withdrawals(inventory_id,tg_id,gift_id,status)
+                     VALUES(%s,%s,%s,'pending') RETURNING id""",(inventory_id,uid,item["gift_id"]))
+        request_id=int(q.fetchone()["id"])
+        add_app_notice(q,uid,"withdrawal","Демо-заявка отправлена",
+                       "Администратор получил запрос на рассмотрение. Фактической передачи подарка не происходит.")
+    notify_admins_about_withdrawal(request_id,uid,user.get("username"),user.get("first_name"),item["name"])
+    return {"ok":True,"request_id":request_id,"status":"pending","demo":True}
+
+def process_demo_withdrawal(request_id:int, decision:str, admin_id:int):
+    if decision not in ("completed","rejected"): raise HTTPException(400,"Некорректное решение")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT w.id,w.tg_id,g.name FROM gift_withdrawals w
+                     JOIN gifts g ON g.id=w.gift_id WHERE w.id=%s FOR UPDATE OF w""",(request_id,))
+        row=q.fetchone()
+        if not row: raise HTTPException(404,"Заявка не найдена")
+        if row["status"]!="pending": raise HTTPException(409,"Заявка уже обработана")
+        q.execute("""UPDATE gift_withdrawals SET status=%s,processed_at=NOW(),processed_by=%s
+                     WHERE id=%s AND status='pending'""",(decision,admin_id,request_id))
+        title="Демо-заявка одобрена" if decision=="completed" else "Демо-заявка отклонена"
+        body=("Администратор одобрил заявку на «"+row["name"]+"». Это только демонстрация — подарок не отправлялся."
+              if decision=="completed" else
+              "Администратор отклонил заявку на «"+row["name"]+"». Подарок остался в инвентаре.")
+        add_app_notice(q,int(row["tg_id"]),"withdrawal",title,body)
+        user_id=int(row["tg_id"])
+        gift_name=row["name"]
+    # Inform the player in Telegram as well; no gift transfer is performed.
+    if BOT_TOKEN:
+        try:
+            text_msg=("✅ Ваша демо-заявка №"+str(request_id)+" на «"+gift_name+"» одобрена. Подарок не отправлялся."
+                      if decision=="completed" else
+                      "❌ Ваша демо-заявка №"+str(request_id)+" на «"+gift_name+"» отклонена. Подарок остался в инвентаре.")
+            payload=urllib.parse.urlencode({"chat_id":str(user_id),"text":text_msg}).encode("utf-8")
+            req=urllib.request.Request("https://api.telegram.org/bot"+BOT_TOKEN+"/sendMessage",data=payload,method="POST")
+            with urllib.request.urlopen(req,timeout=8) as response:
+                json.loads(response.read().decode("utf-8"))
+        except Exception as exc:
+            print("Demo withdrawal decision notification failed:",exc)
+    return {"ok":True,"status":decision,"demo":True}
 
 @app.get("/api/admin/withdrawals")
 def admin_withdrawals(authorization:Optional[str]=Header(None)):
-    raise HTTPException(410, "Раздел вывода подарков отключён.")
+    user=current_user(authorization)
+    if int(user["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT w.id,w.inventory_id,w.tg_id,w.status,w.requested_at,
+                            u.username,u.first_name,g.name AS gift_name,g.emoji
+                     FROM gift_withdrawals w JOIN users u ON u.tg_id=w.tg_id
+                     JOIN gifts g ON g.id=w.gift_id ORDER BY w.requested_at DESC LIMIT 100""")
+        return {"requests":q.fetchall(),"demo":True}
 
 @app.post("/api/admin/withdrawals/{request_id}/complete")
 def complete_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(None)):
-    raise HTTPException(410, "Вывод подарков отключён.")
+    user=current_user(authorization); admin_id=int(user["id"])
+    if admin_id not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    return process_demo_withdrawal(request_id,"completed",admin_id)
 
 @app.post("/api/admin/withdrawals/{request_id}/reject")
 def reject_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(None)):
-    raise HTTPException(410, "Вывод подарков отключён.")
+    user=current_user(authorization); admin_id=int(user["id"])
+    if admin_id not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    return process_demo_withdrawal(request_id,"rejected",admin_id)
 
 class BotWithdrawalAction(BaseModel):
     admin_id: int
@@ -1320,11 +1376,13 @@ def bot_user_status(user_id:int, x_bot_token:Optional[str]=Header(None)):
 
 @app.post("/api/bot/withdrawals/{request_id}/complete")
 def bot_complete_withdrawal(request_id: int, body: BotWithdrawalAction, x_bot_token: Optional[str]=Header(None)):
-    raise HTTPException(410, "Вывод подарков отключён.")
+    verify_bot_admin(body.admin_id,x_bot_token)
+    return process_demo_withdrawal(request_id,"completed",body.admin_id)
 
 @app.post("/api/bot/withdrawals/{request_id}/reject")
 def bot_reject_withdrawal(request_id: int, body: BotWithdrawalAction, x_bot_token: Optional[str]=Header(None)):
-    raise HTTPException(410, "Вывод подарков отключён.")
+    verify_bot_admin(body.admin_id,x_bot_token)
+    return process_demo_withdrawal(request_id,"rejected",body.admin_id)
 
 class PromoCreate(BaseModel):
     code:str=Field(min_length=3,max_length=32)
