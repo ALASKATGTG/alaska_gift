@@ -428,3 +428,19 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .staff-label-actions{flex:0 0 auto}
 .staff-label-row .staff-badge{margin:2px 4px 2px 0}
 @media(max-width:600px){.staff-label-controls{flex:1 1 100%;width:100%;order:3}.staff-label-actions{margin-left:auto}.staff-label-controls input{flex:1 1 90px}.staff-label-controls select{flex:0 0 94px}.staff-label-controls button{font-size:9px;padding:8px}}
+
+
+/* Admin control center navigation and reliable button hit areas */
+.admin-subtabs{top:72px;z-index:30;display:flex;flex-wrap:nowrap;align-items:center;gap:7px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;padding:9px;background:rgba(13,9,19,.97);box-shadow:0 10px 24px #0005}
+.admin-subtabs button{flex:0 0 auto;min-height:38px;white-space:nowrap;cursor:pointer;touch-action:manipulation}
+.admin-subtabs button:focus-visible,.admin-box button:focus-visible{outline:2px solid #c99aff;outline-offset:2px}
+.admin-box button:not(:disabled),.admin-user-list button:not(:disabled){cursor:pointer;touch-action:manipulation}
+.admin-box button:disabled{cursor:not-allowed;opacity:.48}
+#admin-overview,#admin-events,#admin-settings,#admin-players,#admin-pass,#admin-team,#admin-content{scroll-margin-top:126px}
+#admin-events{border-color:#7651a1;background:linear-gradient(145deg,#241632,#120d19)}
+#admin-events>h3:first-child{color:#e4c4ff}
+@media(max-width:600px){
+ .admin-subtabs{top:58px;gap:5px;padding:7px}
+ .admin-subtabs button{min-height:36px;padding:8px 11px;font-size:10px}
+ #admin-overview,#admin-events,#admin-settings,#admin-players,#admin-pass,#admin-team,#admin-content{scroll-margin-top:108px}
+}
