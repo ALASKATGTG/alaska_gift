@@ -107,24 +107,6 @@ async def start(message: Message):
     await message.answer(welcome, reply_markup=app_keyboard())
 
 
-async def process_withdrawal_action(request_id: int, admin_id: int, action: str):
-    if action not in ("complete", "reject"):
-        raise ValueError("Invalid withdrawal action")
-
-    def send():
-        data = json.dumps({"admin_id": admin_id}).encode("utf-8")
-        request = urllib.request.Request(
-            f"{API_URL}/api/bot/withdrawals/{request_id}/{action}",
-            data=data,
-            headers={"Content-Type": "application/json", "X-Bot-Token": TOKEN},
-            method="POST",
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:
-            return json.loads(response.read().decode("utf-8"))
-
-    return await asyncio.to_thread(send)
-
-
 async def call_staff_api(path: str, payload: dict):
     def send():
         data = json.dumps(payload).encode("utf-8")
@@ -247,33 +229,11 @@ async def withdrawal_callback(callback: CallbackQuery):
         await callback.answer("У тебя нет прав администратора.", show_alert=True)
         return
 
-    request_id = int(parts[2])
-    action = parts[1]
+    await callback.answer("Вывод подарков отключён. Доступна только продажа за виртуальные AC.", show_alert=True)
     try:
-        result = await process_withdrawal_action(request_id, callback.from_user.id, action)
-        if not result.get("ok"):
-            raise RuntimeError("API не подтвердил обработку")
-        if action == "complete":
-            status_text = "✅ <b>Подарок отправлен пользователю. Заявка закрыта.</b>"
-        else:
-            status_text = "❌ <b>Заявка на вывод отклонена.</b>"
-        old_text = callback.message.text or callback.message.caption or ""
-        new_text = old_text + "\\n\\n" + status_text
-        await callback.message.edit_text(new_text, reply_markup=None, parse_mode="HTML")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        if exc.code == 409:
-            await callback.answer("Эта заявка уже обработана.", show_alert=True)
-            try:
-                await callback.message.edit_reply_markup(reply_markup=None)
-            except Exception:
-                pass
-        else:
-            await callback.answer("Не удалось обработать заявку. Проверь Backend.", show_alert=True)
-            print(f"Withdrawal action HTTP error {exc.code}: {detail}")
+        await callback.message.edit_reply_markup(reply_markup=None)
     except Exception as exc:
-        await callback.answer("Ошибка обработки. Попробуй ещё раз.", show_alert=True)
-        print(f"Withdrawal action failed: {exc}")
+        print("Could not clear obsolete withdrawal buttons:", exc)
 
 
 async def main():
