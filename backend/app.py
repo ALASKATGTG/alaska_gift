@@ -204,6 +204,9 @@ def init_db():
         );
         CREATE UNIQUE INDEX IF NOT EXISTS one_pending_withdrawal_per_item
           ON gift_withdrawals(inventory_id) WHERE status='pending';
+        UPDATE gift_withdrawals
+        SET status='rejected', processed_at=NOW()
+        WHERE status='pending';
         CREATE TABLE IF NOT EXISTS tasks(
           id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
           reward BIGINT NOT NULL CHECK(reward > 0), kind TEXT NOT NULL DEFAULT 'manual',
@@ -934,8 +937,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
           LEFT JOIN daily_task_claims dc ON dc.task_id=t.id AND dc.tg_id=%s AND dc.claim_date=CURRENT_DATE AND t.kind='daily'
           WHERE t.active=TRUE ORDER BY t.id""",(uid,uid))
         tasks=q.fetchall()
-        # Restore sale/withdraw eligibility for all active gifts except the
-        # special ALASKA PREMIUM virtual prizes, including items earned earlier.
+        # Keep sale eligibility for active virtual collectibles. Withdrawal is disabled separately.
         q.execute("""UPDATE inventory i SET withdrawable=TRUE
           FROM gifts g
           WHERE i.gift_id=g.id AND i.tg_id=%s AND i.status='active'
@@ -1282,66 +1284,19 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
 
 @app.post("/api/inventory/{inventory_id}/withdraw")
 def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header(None)):
-    u=current_user(authorization); ensure_user(u); uid=int(u["id"])
-    with db() as c,c.cursor() as q:
-        q.execute("""SELECT i.id,i.gift_id,i.withdrawable,g.name,u.username,u.first_name
-          FROM inventory i JOIN gifts g ON g.id=i.gift_id JOIN users u ON u.tg_id=i.tg_id
-          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE FOR UPDATE OF i""",(inventory_id,uid))
-        item=q.fetchone()
-        if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
-        if not item["withdrawable"]:
-            raise HTTPException(400,"Этот виртуальный предмет нельзя выводить")
-        q.execute("""INSERT INTO gift_withdrawals(inventory_id,tg_id,gift_id)
-          VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",(inventory_id,uid,item["gift_id"]))
-        created=q.fetchone()
-        if not created: raise HTTPException(409,"Заявка на этот подарок уже ожидает рассмотрения")
-    # Уведомляем администраторов после успешного сохранения заявки в базе.
-    notify_admins_about_withdrawal(
-        created["id"], uid, item["username"], item["first_name"], item["name"]
-    )
-    return {"ok":True,"request_id":created["id"],"status":"pending","message":"Заявка отправлена администратору"}
+    raise HTTPException(410, "Вывод подарков отключён. Доступна только продажа за виртуальные AC.")
 
 @app.get("/api/admin/withdrawals")
 def admin_withdrawals(authorization:Optional[str]=Header(None)):
-    u=current_user(authorization)
-    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
-    with db() as c,c.cursor() as q:
-        q.execute("""SELECT w.id,w.inventory_id,w.tg_id,w.gift_id,w.status,w.requested_at,
-          w.processed_at,w.processed_by,g.name AS gift_name,g.emoji,
-          u.username,u.first_name
-          FROM gift_withdrawals w JOIN gifts g ON g.id=w.gift_id
-          JOIN users u ON u.tg_id=w.tg_id
-          ORDER BY CASE WHEN w.status='pending' THEN 0 ELSE 1 END,w.requested_at DESC LIMIT 300""")
-        return {"withdrawals":q.fetchall()}
+    raise HTTPException(410, "Раздел вывода подарков отключён.")
 
 @app.post("/api/admin/withdrawals/{request_id}/complete")
 def complete_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(None)):
-    u=current_user(authorization); admin=int(u["id"])
-    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
-    with db() as c,c.cursor() as q:
-        q.execute("""SELECT id,inventory_id,tg_id,status FROM gift_withdrawals
-          WHERE id=%s FOR UPDATE""",(request_id,))
-        req=q.fetchone()
-        if not req: raise HTTPException(404,"Заявка не найдена")
-        if req["status"]!="pending": raise HTTPException(409,"Заявка уже обработана")
-        q.execute("UPDATE inventory SET status='withdrawn',sold_at=NOW() WHERE id=%s AND tg_id=%s AND status='active'",(req["inventory_id"],req["tg_id"]))
-        if q.rowcount!=1: raise HTTPException(409,"Предмет уже отсутствует в инвентаре")
-        q.execute("""UPDATE gift_withdrawals SET status='completed',processed_at=NOW(),processed_by=%s
-          WHERE id=%s""",(admin,request_id))
-    return {"ok":True,"status":"completed"}
+    raise HTTPException(410, "Вывод подарков отключён.")
 
 @app.post("/api/admin/withdrawals/{request_id}/reject")
 def reject_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(None)):
-    u=current_user(authorization); admin=int(u["id"])
-    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
-    with db() as c,c.cursor() as q:
-        q.execute("SELECT id,status FROM gift_withdrawals WHERE id=%s FOR UPDATE",(request_id,))
-        req=q.fetchone()
-        if not req: raise HTTPException(404,"Заявка не найдена")
-        if req["status"]!="pending": raise HTTPException(409,"Заявка уже обработана")
-        q.execute("""UPDATE gift_withdrawals SET status='rejected',processed_at=NOW(),processed_by=%s
-          WHERE id=%s""",(admin,request_id))
-    return {"ok":True,"status":"rejected"}
+    raise HTTPException(410, "Вывод подарков отключён.")
 
 class BotWithdrawalAction(BaseModel):
     admin_id: int
@@ -1365,33 +1320,11 @@ def bot_user_status(user_id:int, x_bot_token:Optional[str]=Header(None)):
 
 @app.post("/api/bot/withdrawals/{request_id}/complete")
 def bot_complete_withdrawal(request_id: int, body: BotWithdrawalAction, x_bot_token: Optional[str]=Header(None)):
-    verify_bot_admin(body.admin_id, x_bot_token)
-    with db() as c, c.cursor() as q:
-        q.execute("""SELECT id,inventory_id,tg_id,status FROM gift_withdrawals
-                     WHERE id=%s FOR UPDATE""", (request_id,))
-        req=q.fetchone()
-        if not req: raise HTTPException(404, "Заявка не найдена")
-        if req["status"]!="pending": raise HTTPException(409, "Заявка уже обработана")
-        q.execute("""UPDATE inventory SET status='withdrawn',sold_at=NOW()
-                     WHERE id=%s AND tg_id=%s AND status='active'""", (req["inventory_id"],req["tg_id"]))
-        if q.rowcount!=1: raise HTTPException(409, "Предмет уже отсутствует в инвентаре")
-        q.execute("""UPDATE gift_withdrawals SET status='completed',processed_at=NOW(),processed_by=%s
-                     WHERE id=%s""", (body.admin_id,request_id))
-    return {"ok":True,"status":"completed"}
-
+    raise HTTPException(410, "Вывод подарков отключён.")
 
 @app.post("/api/bot/withdrawals/{request_id}/reject")
 def bot_reject_withdrawal(request_id: int, body: BotWithdrawalAction, x_bot_token: Optional[str]=Header(None)):
-    verify_bot_admin(body.admin_id, x_bot_token)
-    with db() as c, c.cursor() as q:
-        q.execute("SELECT id,status FROM gift_withdrawals WHERE id=%s FOR UPDATE", (request_id,))
-        req=q.fetchone()
-        if not req: raise HTTPException(404, "Заявка не найдена")
-        if req["status"]!="pending": raise HTTPException(409, "Заявка уже обработана")
-        q.execute("""UPDATE gift_withdrawals SET status='rejected',processed_at=NOW(),processed_by=%s
-                     WHERE id=%s""", (body.admin_id,request_id))
-    return {"ok":True,"status":"rejected"}
-
+    raise HTTPException(410, "Вывод подарков отключён.")
 
 class PromoCreate(BaseModel):
     code:str=Field(min_length=3,max_length=32)
