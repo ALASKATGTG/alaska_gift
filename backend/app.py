@@ -2485,6 +2485,7 @@ async def chat_send_message(conversation_id:int,body:dict,authorization:Optional
         q.execute("UPDATE chat_conversations SET last_message_at=NOW() WHERE id=%s",(conversation_id,))
         q.execute("SELECT alaska_id,first_name,username FROM users WHERE tg_id=%s",(uid,)); sender=q.fetchone()
         item.update(sender or {})
+        if item.get("created_at"): item["created_at"]=item["created_at"].isoformat()
         add_app_notice(q,other,"chat_message","Новое сообщение","Вам пришло новое сообщение в ALASKA CHAT.")
     await chat_connections.send_user(other,{"type":"message","conversation_id":conversation_id,"message":dict(item)})
     await chat_connections.send_user(uid,{"type":"message","conversation_id":conversation_id,"message":dict(item)})
