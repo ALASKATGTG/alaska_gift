@@ -290,6 +290,11 @@ def init_db():
           milestone INTEGER NOT NULL, claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY(tg_id,season_id,milestone)
         );
+        CREATE TABLE IF NOT EXISTS collection_set_claims(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          rarity TEXT NOT NULL, claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY(tg_id,rarity)
+        );
         CREATE TABLE IF NOT EXISTS tournament_claims(
           tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
           week_start DATE NOT NULL, rank INTEGER NOT NULL, exp_reward INTEGER NOT NULL,
@@ -1701,7 +1706,23 @@ def get_collection(authorization: Optional[str]=Header(None)):
                        AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')
                      GROUP BY g.id ORDER BY g.name""",(uid,))
         items=q.fetchall()
-    return {"items":items,"total_owned":sum(int(x["owned"]) for x in items),"unique_owned":sum(1 for x in items if int(x["owned"])>0),"catalog_total":len(items)}
+        q.execute("""SELECT g.rarity,COUNT(DISTINCT g.id) AS total,
+                     COUNT(DISTINCT g.id) FILTER (WHERE EXISTS(
+                       SELECT 1 FROM inventory i WHERE i.tg_id=%s AND i.gift_id=g.id AND i.status='active'
+                     )) AS owned
+                     FROM gifts g WHERE g.active=TRUE AND g.collectible=TRUE
+                       AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')
+                     GROUP BY g.rarity ORDER BY CASE g.rarity WHEN 'common' THEN 1 WHEN 'rare' THEN 2 WHEN 'epic' THEN 3 ELSE 4 END""",(uid,))
+        sets=q.fetchall()
+        q.execute("SELECT rarity FROM collection_set_claims WHERE tg_id=%s",(uid,))
+        claimed={x["rarity"] for x in q.fetchall()}
+        set_titles={"common":"Основы коллекции","rare":"Редкие находки","epic":"Эпические сокровища"}
+        for item in sets:
+            item["title"]=set_titles.get(item["rarity"],"Особая коллекция")
+            item["reward_exp"]=500
+            item["claimed"]=item["rarity"] in claimed
+            item["completed"]=int(item["total"])>0 and int(item["owned"])>=int(item["total"])
+    return {"items":items,"sets":sets,"total_owned":sum(int(x["owned"]) for x in items),"unique_owned":sum(1 for x in items if int(x["owned"])>0),"catalog_total":len(items)}
 
 
 # ALASKA progression extensions: cosmetics, season pass, collection sets and weekly tournaments.
@@ -1816,3 +1837,23 @@ def claim_weekly_tournament(authorization: Optional[str]=Header(None)):
         q.execute("UPDATE users SET total_exp=total_exp+%s WHERE tg_id=%s",(reward,uid))
         add_app_notice(q,uid,"tournament_reward","Награда недельного турнира",f"Место: {rank}. Начислено {reward} EXP.")
     return {"ok":True,"rank":rank,"exp_reward":reward}
+
+
+@app.post("/api/collection/sets/claim")
+def claim_collection_set(body:dict,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); rarity=str(body.get("rarity") or "")
+    if rarity not in ("common","rare","epic"): raise HTTPException(400,"Неизвестная коллекция")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT COUNT(DISTINCT g.id) AS total,
+                     COUNT(DISTINCT g.id) FILTER (WHERE EXISTS(
+                       SELECT 1 FROM inventory i WHERE i.tg_id=%s AND i.gift_id=g.id AND i.status='active'
+                     )) AS owned
+                     FROM gifts g WHERE g.active=TRUE AND g.collectible=TRUE AND g.rarity=%s
+                       AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')""",(uid,rarity))
+        progress=q.fetchone()
+        if int(progress["total"])==0 or int(progress["owned"])<int(progress["total"]): raise HTTPException(400,"Сначала собери все предметы этой серии")
+        q.execute("INSERT INTO collection_set_claims(tg_id,rarity) VALUES(%s,%s) ON CONFLICT DO NOTHING RETURNING rarity",(uid,rarity))
+        if not q.fetchone(): raise HTTPException(409,"Награда за эту коллекцию уже получена")
+        q.execute("UPDATE users SET total_exp=total_exp+500 WHERE tg_id=%s",(uid,))
+        add_app_notice(q,uid,"collection_set","Коллекция завершена","За полный набор начислено 500 EXP.")
+    return {"ok":True,"exp_reward":500}
