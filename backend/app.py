@@ -86,10 +86,13 @@ def init_db():
           id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '🎁',
           rarity TEXT NOT NULL DEFAULT 'common', virtual_value BIGINT NOT NULL DEFAULT 0
         );
+        ALTER TABLE gifts ADD COLUMN IF NOT EXISTS collectible BOOLEAN NOT NULL DEFAULT FALSE;
         CREATE TABLE IF NOT EXISTS cases(
           id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-          price BIGINT NOT NULL CHECK(price >= 0), emoji TEXT NOT NULL DEFAULT '🎁', active BOOLEAN NOT NULL DEFAULT TRUE
+          price BIGINT NOT NULL CHECK(price >= 0), emoji TEXT NOT NULL DEFAULT '🎁', active BOOLEAN NOT NULL DEFAULT TRUE,
+          category TEXT NOT NULL DEFAULT 'standard'
         );
+        ALTER TABLE cases ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'standard';
         CREATE TABLE IF NOT EXISTS case_rewards(
           case_id BIGINT REFERENCES cases(id) ON DELETE CASCADE,
           gift_id BIGINT REFERENCES gifts(id) ON DELETE CASCADE,
@@ -222,6 +225,62 @@ def init_db():
                 q.execute("INSERT INTO case_rewards(case_id,gift_id,weight) VALUES(%s,%s,%s)",
                           (cid,gift_ids[gift_name],chance))
 
+
+        # Коллекционные подарки ALASKA GIFTS. Стоимость устанавливает администратор в панели.
+        collectible_catalog = [
+          ("Record Player","📀"),("Crystal Ball","🔮"),("Flying Broom","🧹"),
+          ("Bunny Muffin","🐰"),("Mad Pumpkin","🎃"),("Sleigh Bell","🔔"),
+          ("UFC Strike","🥊"),("Trapped Heart","💝"),("Snow Globe","🌨️"),
+          ("Hanging Star","⭐"),("Sky Stilettos","👠"),("Bonded Ring","💍"),
+          ("Instant Ramen","🍜"),("Lol Pop","🍭"),("Swag Bag","🛍️"),
+          ("Pool Float","🛟"),("Happy Brownie","🍫"),("Ice Cream","🍦"),
+          ("Restless Jar","🫙"),("Fresh Socks","🧦"),("Clover Pin","🍀"),
+          ("Faith Amulet","🧿"),("Whip Cupcake","🧁"),("Light Sword","⚔️"),
+          ("Victory Medal","🏅"),("Pet Snake","🐍"),("Candy Cane","🍬"),
+          ("Spiced Wine","🍷"),("Lush Bouquet","💐"),("Timeless Book","📖")
+        ]
+        collectible_ids = {}
+        for name, emoji in collectible_catalog:
+            q.execute("SELECT id FROM gifts WHERE name=%s ORDER BY id LIMIT 1", (name,))
+            row = q.fetchone()
+            if row:
+                collectible_ids[name] = row["id"]
+                q.execute("UPDATE gifts SET emoji=%s,rarity='collectible',collectible=TRUE WHERE id=%s",
+                          (emoji,row["id"]))
+            else:
+                q.execute("""INSERT INTO gifts(name,emoji,rarity,virtual_value,collectible)
+                             VALUES(%s,%s,'collectible',0,TRUE) RETURNING id""",(name,emoji))
+                collectible_ids[name] = q.fetchone()["id"]
+
+        collectible_cases = [
+          ("COLLECTION 01","Первая коллекция",["Record Player","Crystal Ball","Flying Broom"]),
+          ("COLLECTION 02","Сладкая коллекция",["Bunny Muffin","Mad Pumpkin","Sleigh Bell"]),
+          ("COLLECTION 03","Коллекция силы",["UFC Strike","Trapped Heart","Snow Globe"]),
+          ("COLLECTION 04","Звёздная коллекция",["Hanging Star","Sky Stilettos","Bonded Ring"]),
+          ("COLLECTION 05","Коллекция вкуса",["Instant Ramen","Lol Pop","Swag Bag"]),
+          ("COLLECTION 06","Летняя коллекция",["Pool Float","Happy Brownie","Ice Cream"]),
+          ("COLLECTION 07","Таинственная коллекция",["Restless Jar","Fresh Socks","Clover Pin"]),
+          ("COLLECTION 08","Коллекция символов",["Faith Amulet","Whip Cupcake","Light Sword"]),
+          ("COLLECTION 09","Коллекция победителей",["Victory Medal","Pet Snake","Candy Cane"]),
+          ("COLLECTION 10","Вечная коллекция",["Spiced Wine","Lush Bouquet","Timeless Book"])
+        ]
+        for case_name, description, names in collectible_cases:
+            q.execute("SELECT id FROM cases WHERE name=%s ORDER BY id LIMIT 1",(case_name,))
+            row=q.fetchone()
+            if row:
+                case_id=row["id"]
+                q.execute("""UPDATE cases SET description=%s,price=100,emoji='💎',
+                             active=TRUE,category='collectible' WHERE id=%s""",(description,case_id))
+            else:
+                q.execute("""INSERT INTO cases(name,description,price,emoji,active,category)
+                             VALUES(%s,%s,100,'💎',TRUE,'collectible') RETURNING id""",
+                          (case_name,description))
+                case_id=q.fetchone()["id"]
+            q.execute("DELETE FROM case_rewards WHERE case_id=%s",(case_id,))
+            for gift_name in names:
+                q.execute("""INSERT INTO case_rewards(case_id,gift_id,weight,reward_type,reward_amount)
+                             VALUES(%s,%s,1,'gift',0)""",(case_id,collectible_ids[gift_name]))
+
         # Кейс «ЗВЁЗДЫ»: призы начисляются в основной баланс AC.
         q.execute("SELECT id FROM cases WHERE name=%s ORDER BY id LIMIT 1",("ЗВЁЗДЫ",))
         stars_case=q.fetchone()
@@ -349,7 +408,7 @@ def health():
 def bootstrap(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); me=ensure_user(u); uid=int(u["id"])
     with db() as c, c.cursor() as q:
-        q.execute("SELECT id,name,description,price,emoji FROM cases WHERE active=TRUE ORDER BY price")
+        q.execute("SELECT id,name,description,price,emoji,category FROM cases WHERE active=TRUE ORDER BY category,price")
         cases=q.fetchall()
         q.execute("""SELECT t.*, (tc.tg_id IS NOT NULL OR dc.tg_id IS NOT NULL) AS claimed FROM tasks t
           LEFT JOIN task_claims tc ON tc.task_id=t.id AND tc.tg_id=%s AND t.kind<>'daily'
@@ -608,6 +667,32 @@ def redeem_promo(body:PromoRedeem, authorization:Optional[str]=Header(None)):
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
         balance=q.fetchone()["balance"]
     return {"ok":True,"reward":promo["reward"],"balance":balance,"message":f"Промокод активирован! Начислено {promo['reward']} AC"}
+
+
+class CollectiblePriceUpdate(BaseModel):
+    virtual_value: int = Field(ge=0, le=1000000000)
+
+@app.get("/api/admin/collectible-gifts")
+def admin_collectible_gifts(authorization:Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT id,name,emoji,virtual_value FROM gifts
+                     WHERE collectible=TRUE ORDER BY name""")
+        return {"gifts":q.fetchall()}
+
+@app.patch("/api/admin/collectible-gifts/{gift_id}")
+def update_collectible_price(gift_id:int, body:CollectiblePriceUpdate,
+                             authorization:Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""UPDATE gifts SET virtual_value=%s
+                     WHERE id=%s AND collectible=TRUE
+                     RETURNING id,name,emoji,virtual_value""",(body.virtual_value,gift_id))
+        gift=q.fetchone()
+        if not gift: raise HTTPException(404,"Коллекционный подарок не найден")
+        return {"ok":True,"gift":gift}
 
 @app.post("/api/admin/promos")
 def create_promo(body:PromoCreate, authorization:Optional[str]=Header(None)):
