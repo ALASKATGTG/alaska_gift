@@ -2545,7 +2545,7 @@ def profile_history(authorization: Optional[str]=Header(None)):
         q.execute("""SELECT i.id, i.status, COALESCE(i.sold_at,i.acquired_at) AS event_at,
                             g.name AS gift_name,g.emoji
                      FROM inventory i JOIN gifts g ON g.id=i.gift_id
-                     WHERE i.tg_id=%s AND i.status IN ('sold','withdrawn')
+                     WHERE i.tg_id=%s AND i.status='sold'
                      ORDER BY COALESCE(i.sold_at,i.acquired_at) DESC LIMIT 50""",(uid,))
         sold_or_withdrawn=q.fetchall()
         q.execute("""SELECT w.id,w.inventory_id,w.status,w.requested_at,w.processed_at,
