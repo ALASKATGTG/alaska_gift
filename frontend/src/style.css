@@ -374,3 +374,26 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .shell>nav.app-nav .nav-scrim{position:fixed;inset:0;width:100vw;height:100vh;min-height:100vh;padding:0;border:0;border-radius:0;background:#05030a66;z-index:-1;cursor:default}
 @media(max-width:899px){.shell{width:100%;max-width:760px;padding:14px 82px 28px 9px}.shell>nav.app-nav{right:7px;width:62px;padding:6px}.shell>nav.app-nav button{min-height:43px;font-size:7px}.shell>nav.app-nav .nav-drawer{width:min(210px,calc(100vw - 90px));right:calc(100% + 7px)}.shell>header,.shell>.hero,.shell>section,.shell>footer{min-width:0}.shell .cards{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:380px){.shell{padding-right:76px;padding-left:7px}.shell>nav.app-nav{width:58px;right:5px;padding:5px}.shell>nav.app-nav button{min-height:40px;font-size:7px}.shell>nav.app-nav .nav-drawer{width:min(196px,calc(100vw - 78px))}}
+
+
+/* ALASKA staff badges and compact admin navigation */
+.staff-badge{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin:5px 0;padding:4px 9px;border-radius:999px;font-size:9px;font-weight:900;letter-spacing:.11em;line-height:1;border:1px solid #6b5b7c;background:#21172c;color:#d9c5ed}
+.staff-badge.moderator{color:#8df0a5;border-color:#287c48;background:rgba(22,105,52,.2);box-shadow:0 0 14px rgba(62,211,111,.1)}
+.staff-badge.admin{color:#d7b4ff;border-color:#8759b0;background:rgba(111,55,157,.2)}
+.staff-badge.creator{color:#ffe2a0;border-color:#a47b34;background:rgba(147,103,23,.2)}
+.admin-subtabs{position:sticky;top:8px;z-index:5;display:flex;gap:7px;overflow-x:auto;padding:8px;margin:0 0 14px;border:1px solid #392749;border-radius:14px;background:rgba(15,10,22,.94);backdrop-filter:blur(16px);scrollbar-width:none}
+.admin-subtabs button{flex:1 0 auto;min-width:72px;padding:9px 13px;border:1px solid #49315f;border-radius:10px;background:#1a1223;color:#b9a8c8;font:inherit;font-size:10px;font-weight:800}
+.admin-subtabs button.active{background:linear-gradient(110deg,#71449a,#40245b);border-color:#a56bda;color:#fff;box-shadow:0 5px 18px rgba(131,76,176,.2)}
+.staff-manager{scroll-margin-top:82px;border-color:#3e7652;background:linear-gradient(145deg,#17271e,#120d19)}
+.staff-manager h3{color:#a5efb7}
+.staff-manager .staff-permissions{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:12px 0}
+.staff-manager .staff-permissions label{display:flex;align-items:center;gap:8px;margin:0;padding:10px;border:1px solid #31513d;border-radius:10px;background:rgba(25,75,43,.2);color:#c7e8ce;font-size:10px}
+.staff-manager .staff-permissions input{width:15px;height:15px;accent-color:#42c66d}
+.staff-list{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.staff-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px;border:1px solid #2d4937;border-radius:12px;background:rgba(9,17,12,.55)}
+.staff-row>div{display:flex;flex-direction:column;gap:5px;min-width:0}
+.staff-row b{font-size:11px;color:#effff2}
+.staff-row small{font-size:9px;color:#a6b8aa;overflow-wrap:anywhere}
+.staff-row .secondary{margin:0;white-space:nowrap}
+#admin-content{scroll-margin-top:82px}
+@media(max-width:600px){.admin-subtabs{top:4px;gap:5px;padding:6px}.admin-subtabs button{min-width:64px;padding:8px 10px;font-size:9px}.staff-manager .staff-permissions{grid-template-columns:1fr}.staff-row{align-items:flex-start}}
