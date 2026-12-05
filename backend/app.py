@@ -625,6 +625,68 @@ class ReferralStart(BaseModel):
     username: Optional[str] = None
     first_name: str = ""
 
+@app.post("/api/support/requests")
+def create_support_request(body:dict, authorization:Optional[str]=Header(None)):
+    user=current_user(authorization); me=ensure_user(user); uid=int(user["id"])
+    kind=str(body.get("kind") or "support").strip().lower()
+    subject=str(body.get("subject") or "").strip()
+    message=str(body.get("message") or "").strip()
+    if kind not in ("support","suggestion"):
+        raise HTTPException(400,"Неизвестный тип обращения")
+    if len(subject)>120: raise HTTPException(400,"Тема — не более 120 символов")
+    if len(message)<5 or len(message)>2000:
+        raise HTTPException(400,"Сообщение должно содержать от 5 до 2000 символов")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT COUNT(*) AS n FROM support_requests
+                     WHERE tg_id=%s AND created_at>NOW()-INTERVAL '1 hour'""",(uid,))
+        if int(q.fetchone()["n"])>=5:
+            raise HTTPException(429,"Можно отправить не более 5 обращений в час")
+        q.execute("""INSERT INTO support_requests(tg_id,kind,subject,message)
+                     VALUES(%s,%s,%s,%s) RETURNING id,created_at""",(uid,kind,subject,message))
+        row=q.fetchone()
+    if BOT_TOKEN and ADMIN_IDS:
+        display=html.escape(me.get("first_name") or user.get("first_name") or "Пользователь")
+        username=("@"+html.escape(user.get("username"))) if user.get("username") else "не указан"
+        kind_title="🆘 Поддержка" if kind=="support" else "💡 Пожелание сервису"
+        text_message=(f"<b>{kind_title} · обращение №{row['id']}</b>\n\n"
+          f"👤 {display} ({username})\n🆔 <code>{uid}</code>\n"
+          f"📌 {html.escape(subject or 'Без темы')}\n\n{html.escape(message)}")
+        for admin_id in ADMIN_IDS:
+            try:
+                payload=urllib.parse.urlencode({"chat_id":str(admin_id),"text":text_message,"parse_mode":"HTML","disable_web_page_preview":"true"}).encode("utf-8")
+                req=urllib.request.Request(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",data=payload,method="POST")
+                with urllib.request.urlopen(req,timeout=8) as response:
+                    result=json.loads(response.read().decode("utf-8"))
+                    if not result.get("ok"): print("Support notification failed:",admin_id,result)
+            except Exception as exc:
+                print("Support notification failed:",admin_id,exc)
+    return {"ok":True,"id":row["id"],"created_at":row["created_at"]}
+
+@app.get("/api/admin/support/requests")
+def list_support_requests(authorization:Optional[str]=Header(None)):
+    user=current_user(authorization)
+    if int(user["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT r.id,r.kind,r.subject,r.message,r.status,r.created_at,r.updated_at,
+                     u.tg_id,u.username,u.first_name,u.alaska_id
+                     FROM support_requests r JOIN users u ON u.tg_id=r.tg_id
+                     ORDER BY CASE r.status WHEN 'new' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
+                     r.created_at DESC LIMIT 300""")
+        rows=q.fetchall()
+    return {"requests":rows}
+
+@app.patch("/api/admin/support/requests/{request_id}")
+def update_support_request(request_id:int,body:dict,authorization:Optional[str]=Header(None)):
+    user=current_user(authorization); admin=int(user["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    status=str(body.get("status") or "")
+    if status not in ("new","in_progress","closed"): raise HTTPException(400,"Некорректный статус")
+    with db() as c,c.cursor() as q:
+        q.execute("""UPDATE support_requests SET status=%s,updated_at=NOW(),reviewed_by=%s
+                     WHERE id=%s RETURNING id""",(status,admin,request_id))
+        if not q.fetchone(): raise HTTPException(404,"Обращение не найдено")
+    return {"ok":True,"status":status}
+
 @app.post("/api/referrals/register")
 def register_referral(payload: ReferralStart, x_bot_token: Optional[str]=Header(None)):
     if not BOT_TOKEN or not x_bot_token or not hmac.compare_digest(x_bot_token, BOT_TOKEN):
@@ -747,6 +809,18 @@ def init_staff_roles():
             assigned_by BIGINT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
+        q.execute("""CREATE TABLE IF NOT EXISTS support_requests(
+            id BIGSERIAL PRIMARY KEY,
+            tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK(kind IN ('support','suggestion')),
+            subject VARCHAR(120) NOT NULL DEFAULT '',
+            message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','in_progress','closed')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            reviewed_by BIGINT
+        )""")
+        q.execute("CREATE INDEX IF NOT EXISTS support_requests_status_created_idx ON support_requests(status,created_at DESC)")
         q.execute("SELECT tg_id FROM admin_roles")
         ADMIN_IDS.update(int(row["tg_id"]) for row in q.fetchall())
 
