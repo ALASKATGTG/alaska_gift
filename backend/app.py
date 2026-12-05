@@ -268,7 +268,7 @@ def init_db():
           ("Restless Jar","🫙"),("Fresh Socks","🧦"),("Clover Pin","🍀"),
           ("Faith Amulet","🧿"),("Whip Cupcake","🧁"),("Light Sword","⚔️"),
           ("Victory Medal","🏅"),("Pet Snake","🐍"),("Candy Cane","🍬"),
-          ("Spiced Wine","🍷"),("Lush Bouquet","💐"),("Timeless Book","📖")
+          ("Spiced Wine","🍷"),("Lush Bouquet","💐"),("Timeless Book","📖"),("ALASKA PREMIUM · 3 месяца","💜"),("ALASKA PREMIUM · 6 месяцев","💎"),("ALASKA PREMIUM · 12 месяцев","👑")
         ]
         collectible_ids = {}
         for name, emoji in collectible_catalog:
@@ -283,6 +283,22 @@ def init_db():
                              VALUES(%s,%s,'collectible',0,TRUE) RETURNING id""",(name,emoji))
                 collectible_ids[name] = q.fetchone()["id"]
 
+        # Виртуальный кейс ALASKA PREMIUM: три коллекционных предмета с равными шансами.
+        premium_names = ["ALASKA PREMIUM · 3 месяца", "ALASKA PREMIUM · 6 месяцев", "ALASKA PREMIUM · 12 месяцев"]
+        q.execute("SELECT id FROM cases WHERE name=%s ORDER BY id LIMIT 1", ("ALASKA PREMIUM",))
+        premium_case = q.fetchone()
+        if premium_case:
+            premium_case_id = premium_case["id"]
+            q.execute("UPDATE cases SET description=%s,price=1800,emoji=%s,active=TRUE,category=%s WHERE id=%s",
+                      ("Три виртуальных коллекционных предмета. Не являются подпиской Telegram.", "💜", "custom_virtual", premium_case_id))
+        else:
+            q.execute("INSERT INTO cases(name,description,price,emoji,active,category) VALUES(%s,%s,1800,%s,TRUE,%s) RETURNING id",
+                      ("ALASKA PREMIUM", "Три виртуальных коллекционных предмета. Не являются подпиской Telegram.", "💜", "custom_virtual"))
+            premium_case_id = q.fetchone()["id"]
+        q.execute("DELETE FROM case_rewards WHERE case_id=%s", (premium_case_id,))
+        for premium_name in premium_names:
+            q.execute("INSERT INTO case_rewards(case_id,gift_id,weight) VALUES(%s,%s,1)",
+                      (premium_case_id, collectible_ids[premium_name]))
         # Полностью отключаем подарок «Корона»: убираем из кейсов и всех каталогов.
         q.execute("UPDATE gifts SET active=FALSE WHERE name='Корона'")
         q.execute("""DELETE FROM case_rewards
