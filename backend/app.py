@@ -91,6 +91,8 @@ def init_db():
         );
         INSERT INTO app_settings(key,value) VALUES('maintenance_until','')
         ON CONFLICT(key) DO NOTHING;
+        INSERT INTO app_settings(key,value) VALUES('upgrader_enabled','true')
+        ON CONFLICT(key) DO NOTHING;
         CREATE TABLE IF NOT EXISTS ledger(
           id BIGSERIAL PRIMARY KEY, tg_id BIGINT NOT NULL REFERENCES users(tg_id),
           amount BIGINT NOT NULL, reason TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -425,6 +427,13 @@ def register_referral(payload: ReferralStart, x_bot_token: Optional[str]=Header(
 def health():
     return {"ok":True,"service":"ALASKA GIFTS"}
 
+def upgrader_state():
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT value FROM app_settings WHERE key='upgrader_enabled'")
+        row=q.fetchone()
+    return {"active": (row or {}).get("value", "true").lower() == "true"}
+
+
 def maintenance_state():
     with db() as c, c.cursor() as q:
         q.execute("SELECT value FROM app_settings WHERE key='maintenance_until'")
@@ -437,6 +446,26 @@ def maintenance_state():
 @app.get("/api/maintenance")
 def get_maintenance():
     return maintenance_state()
+
+
+@app.get("/api/upgrader")
+def get_upgrader_state():
+    return upgrader_state()
+
+
+@app.post("/api/admin/upgrader")
+def set_upgrader_state(body: dict, authorization: Optional[str] = Header(None)):
+    u = current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS:
+        raise HTTPException(403, "Доступ запрещён")
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(400, "Укажи enabled: true или false")
+    value = "true" if enabled else "false"
+    with db() as c, c.cursor() as q:
+        q.execute("""INSERT INTO app_settings(key,value) VALUES('upgrader_enabled',%s)
+                     ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value""", (value,))
+    return {"ok": True, "active": enabled}
 
 @app.post("/api/admin/maintenance/start")
 def start_maintenance(authorization: Optional[str]=Header(None)):
@@ -621,6 +650,10 @@ def upgrade_inventory_gift(inventory_id:int, body:dict, authorization:Optional[s
     if target_gift_id<=0:
         raise HTTPException(400,"Выбери подарок для апгрейда")
     with db() as c,c.cursor() as q:
+        q.execute("SELECT value FROM app_settings WHERE key='upgrader_enabled' FOR SHARE")
+        setting = q.fetchone()
+        if setting and setting["value"].lower() != "true":
+            raise HTTPException(503, "Апгрейдер временно закрыт администратором. Попробуй позже.")
         q.execute("""SELECT i.id,i.gift_id,i.withdrawable,g.name,g.emoji,g.virtual_value,g.collectible
                      FROM inventory i JOIN gifts g ON g.id=i.gift_id
                      WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE
