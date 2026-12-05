@@ -1598,6 +1598,8 @@ def configure_season(body:SeasonEventInput,authorization: Optional[str]=Header(N
         if body.active: q.execute("UPDATE seasonal_events SET active=FALSE")
         q.execute("INSERT INTO seasonal_events(title,theme,starts_at,ends_at,active) VALUES(%s,'winter',%s,%s,%s) RETURNING id",(body.title,body.starts_at,body.ends_at,body.active))
         event=q.fetchone()
+        if body.active:
+            q.execute("INSERT INTO app_notifications(tg_id,kind,title,body) SELECT tg_id,'season_start',%s,%s FROM users",(body.title,"Началось зимнее событие ALASKA GIFTS."))
     return {"ok":True,"event":event}
 
 @app.post("/api/notifications/read-all")
