@@ -1613,3 +1613,12 @@ def public_profile(user_id:int,authorization: Optional[str]=Header(None)):
         q.execute("SELECT achievement_key,reward,unlocked_at FROM user_achievements WHERE tg_id=%s ORDER BY unlocked_at DESC LIMIT 20",(user_id,))
         profile["achievements"]=q.fetchall()
     return {"profile":profile}
+
+@app.get("/api/achievements")
+def list_achievements(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT achievement_key,reward,unlocked_at FROM user_achievements WHERE tg_id=%s ORDER BY unlocked_at DESC",(uid,))
+        rows=q.fetchall()
+    titles={"first_case":"Первый кейс","cases_10_exp":"10 открытий","cases_50_exp":"50 открытий","cases_100_exp":"100 открытий","cases_500_exp":"500 открытий","friend_1":"Первый друг","friends_10":"10 друзей","friends_50":"50 друзей","gifts_10":"10 подарков в коллекции","gifts_50":"50 подарков в коллекции","gifts_100":"100 подарков в коллекции","level_5":"Уровень 5","level_10":"Уровень 10","level_25":"Уровень 25","level_50":"Уровень 50"}
+    return {"achievements":[{"key":x["achievement_key"],"title":titles.get(x["achievement_key"],x["achievement_key"]),"reward":x["reward"],"unlocked_at":x["unlocked_at"]} for x in rows]}
