@@ -130,6 +130,17 @@ def init_db():
           id BIGSERIAL PRIMARY KEY, tg_id BIGINT NOT NULL REFERENCES users(tg_id),
           amount BIGINT NOT NULL, reason TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        CREATE OR REPLACE FUNCTION alaska_exp_from_ledger() RETURNS TRIGGER AS $
+        BEGIN
+          IF NEW.amount < 0 THEN
+            UPDATE users SET total_exp=total_exp+ABS(NEW.amount) WHERE tg_id=NEW.tg_id;
+          END IF;
+          RETURN NEW;
+        END;
+        $ LANGUAGE plpgsql;
+        DROP TRIGGER IF EXISTS ledger_spend_exp_trigger ON ledger;
+        CREATE TRIGGER ledger_spend_exp_trigger AFTER INSERT ON ledger
+          FOR EACH ROW EXECUTE FUNCTION alaska_exp_from_ledger();
         CREATE TABLE IF NOT EXISTS gifts(
           id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '🎁',
           rarity TEXT NOT NULL DEFAULT 'common', virtual_value BIGINT NOT NULL DEFAULT 0
@@ -693,8 +704,8 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
         if not rewards: raise HTTPException(409,"В кейсе пока нет наград")
         import random
         selected_rewards=random.choices(rewards,weights=[x["weight"] for x in rewards],k=quantity)
-        q.execute("UPDATE users SET balance=balance-%s,cases_opened=cases_opened+%s,total_exp=total_exp+%s WHERE tg_id=%s",
-                  (total_price,quantity,total_price,uid))
+        q.execute("UPDATE users SET balance=balance-%s,cases_opened=cases_opened+%s WHERE tg_id=%s",
+                  (total_price,quantity,uid))
         q.execute("INSERT INTO weekly_progress(tg_id,week_start,cases_opened) VALUES(%s,date_trunc('week',CURRENT_DATE)::date,%s) ON CONFLICT(tg_id,week_start) DO UPDATE SET cases_opened=weekly_progress.cases_opened+EXCLUDED.cases_opened",
                   (uid,quantity))
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
