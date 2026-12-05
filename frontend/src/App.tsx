@@ -20,7 +20,8 @@ export default function App(){
  const[maintenance,setMaintenance]=useState<any>({active:false,until:null}),[upgrader,setUpgrader]=useState<any>({active:true}),[openQuantity,setOpenQuantity]=useState(1),[quantityCase,setQuantityCase]=useState<any>(null);
  const[upgradeSource,setUpgradeSource]=useState<any>(null),[upgradeTarget,setUpgradeTarget]=useState<any>(null),[upgradeResult,setUpgradeResult]=useState<any>(null);
   const[selectedInventoryIds,setSelectedInventoryIds]=useState<number[]>([]);
- const[chatSubtab,setChatSubtab]=useState('dialogs'),const[chatData,setChatData]=useState<any>({incoming:[],outgoing:[],conversations:[],privacy:'all'}),[chatSearch,setChatSearch]=useState(''),[activeConversation,setActiveConversation]=useState<any>(null),[chatMessages,setChatMessages]=useState<any[]>([]),[chatDraft,setChatDraft]=useState(''),[chatPrivacy,setChatPrivacy]=useState('all'),[adminChatReports,setAdminChatReports]=useState<any[]>([]),[chatReportReason,setChatReportReason]=useState('spam');
+ const[chatSubtab,setChatSubtab]=useState('dialogs');
+ const[chatData,setChatData]=useState<any>({incoming:[],outgoing:[],conversations:[],privacy:'all'}),[chatSearch,setChatSearch]=useState(''),[activeConversation,setActiveConversation]=useState<any>(null),[chatMessages,setChatMessages]=useState<any[]>([]),[chatDraft,setChatDraft]=useState(''),[chatPrivacy,setChatPrivacy]=useState('all'),[adminChatReports,setAdminChatReports]=useState<any[]>([]),[chatReportReason,setChatReportReason]=useState('spam');
 
  const init=window.Telegram?.WebApp?.initData||'';
  const headers={Authorization:'tma '+init,'Content-Type':'application/json'};
