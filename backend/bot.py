@@ -1,21 +1,70 @@
-import os, asyncio
+import os
+import asyncio
+
 from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart
-from aiogram.types import Message, WebAppInfo, KeyboardButton, ReplyKeyboardMarkup
+from aiogram.types import (
+    Message,
+    WebAppInfo,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton,
+    MenuButtonWebApp,
+)
 from dotenv import load_dotenv
+
 load_dotenv()
-TOKEN=os.getenv("BOT_TOKEN","")
-WEBAPP_URL=os.getenv("WEBAPP_URL","")
-dp=Dispatcher()
+
+TOKEN = os.getenv("BOT_TOKEN", "").strip()
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
+
+dp = Dispatcher()
+
+
+def app_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🎁 Открыть ALASKA GIFTS",
+                    web_app=WebAppInfo(url=WEBAPP_URL),
+                )
+            ]
+        ]
+    )
+
+
 @dp.message(CommandStart())
-async def start(message:Message):
+async def start(message: Message):
     if not WEBAPP_URL:
         await message.answer("ALASKA GIFTS ещё настраивается. Попробуй позже.")
         return
-    keyboard=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="🎁 Открыть ALASKA GIFTS",web_app=WebAppInfo(url=WEBAPP_URL))]],resize_keyboard=True)
-    await message.answer("Добро пожаловать в ALASKA GIFTS! Собирай виртуальные подарки, выполняй задания и копи AC. Баланс при регистрации — 0 AC.",reply_markup=keyboard)
+
+    await message.answer(
+        "Добро пожаловать в ALASKA GIFTS! Собирай виртуальные подарки, "
+        "выполняй задания и копи AC. Баланс при регистрации — 0 AC.\n\n"
+        "Нажми кнопку ниже, чтобы открыть Mini App:",
+        reply_markup=app_keyboard(),
+    )
+
+
 async def main():
-    if not TOKEN: raise RuntimeError("BOT_TOKEN is not configured")
-    bot=Bot(TOKEN)
+    if not TOKEN:
+        raise RuntimeError("BOT_TOKEN is not configured")
+    if not WEBAPP_URL.startswith("https://"):
+        raise RuntimeError("WEBAPP_URL must be a valid HTTPS URL")
+
+    bot = Bot(TOKEN)
+
+    # Устанавливаем постоянную кнопку запуска Mini App в меню чата.
+    await bot.set_chat_menu_button(
+        menu_button=MenuButtonWebApp(
+            text="ALASKA GIFTS",
+            web_app=WebAppInfo(url=WEBAPP_URL),
+        )
+    )
+
     await dp.start_polling(bot)
-if __name__=="__main__": asyncio.run(main())
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
