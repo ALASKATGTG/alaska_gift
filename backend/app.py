@@ -1464,13 +1464,15 @@ def get_ratings(kind:str="balance",scope:str="global",authorization: Optional[st
             ids=[int(x["friend_id"]) for x in q.fetchall()]+[uid]
             q.execute("""SELECT u.tg_id,u.alaska_id,u.username,u.first_name,u.balance,u.total_exp,
                          (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
-                         FROM users u WHERE u.tg_id=ANY(%s) AND NOT (u.tg_id=ANY(%s))""",(ids,list(ADMIN_IDS)))
+                         FROM users u WHERE u.tg_id=ANY(%s)""",(ids,))
         else:
             q.execute("""SELECT u.tg_id,u.alaska_id,u.username,u.first_name,u.balance,u.total_exp,
                          (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
-                         FROM users u WHERE NOT (u.tg_id=ANY(%s))""",(list(ADMIN_IDS),))
+                         FROM users u""",())
         rows=q.fetchall()
-    for p in rows: p.update(level_from_exp(p["total_exp"]))
+    for p in rows:
+        p.update(level_from_exp(p["total_exp"]))
+        p["is_admin"] = int(p["tg_id"]) in ADMIN_IDS
     key={"balance":"balance","level":"level","gifts":"gift_count"}[kind]
     rows.sort(key=lambda p:(p[key],p["total_exp"],p["tg_id"]),reverse=True)
     return {"rating":rows[:100],"my_position":next((i+1 for i,p in enumerate(rows) if int(p["tg_id"])==uid),None)}
