@@ -337,6 +337,28 @@ def init_db():
           reward_exp INTEGER NOT NULL DEFAULT 500, active BOOLEAN NOT NULL DEFAULT TRUE,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        CREATE TABLE IF NOT EXISTS missions(
+          id BIGSERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          period TEXT NOT NULL CHECK(period IN ('daily','weekly')),
+          metric TEXT NOT NULL CHECK(metric IN ('cases_opened','daily_checkin','friends_added','upgrade_attempts','gifts_collected')),
+          target INTEGER NOT NULL CHECK(target BETWEEN 1 AND 100000),
+          reward_ac BIGINT NOT NULL DEFAULT 0 CHECK(reward_ac BETWEEN 0 AND 100000),
+          reward_exp INTEGER NOT NULL DEFAULT 0 CHECK(reward_exp BETWEEN 0 AND 100000),
+          active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS mission_progress(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          mission_id BIGINT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+          period_start DATE NOT NULL,
+          progress INTEGER NOT NULL DEFAULT 0 CHECK(progress >= 0),
+          claimed BOOLEAN NOT NULL DEFAULT FALSE,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY(tg_id,mission_id,period_start)
+        );
+        CREATE INDEX IF NOT EXISTS mission_progress_user_period ON mission_progress(tg_id,period_start);
         CREATE TABLE IF NOT EXISTS collection_set_claims(
           tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
           rarity TEXT NOT NULL, claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -365,6 +387,12 @@ def init_db():
           UNIQUE(promo_id,tg_id)
         );
         """)
+        q.execute("""INSERT INTO missions(title,description,period,metric,target,reward_ac,reward_exp)
+          SELECT 'Ежедневный старт','Открой 3 кейса за день','daily','cases_opened',3,10,50
+          WHERE NOT EXISTS (SELECT 1 FROM missions WHERE title='Ежедневный старт' AND period='daily')""")
+        q.execute("""INSERT INTO missions(title,description,period,metric,target,reward_ac,reward_exp)
+          SELECT 'Мастер апгрейда','Выполни 3 попытки апгрейда за неделю','weekly','upgrade_attempts',3,50,200
+          WHERE NOT EXISTS (SELECT 1 FROM missions WHERE title='Мастер апгрейда' AND period='weekly')""")
         cosmetics_seed = [
           ("title","Новичок ALASKA","✦","Стартовый титул",1),
           ("title","Исследователь","🧭","Открой 5-й уровень",5),
@@ -809,6 +837,7 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
                   (total_price,quantity,uid))
         q.execute("INSERT INTO weekly_progress(tg_id,week_start,cases_opened) VALUES(%s,date_trunc('week',CURRENT_DATE)::date,%s) ON CONFLICT(tg_id,week_start) DO UPDATE SET cases_opened=weekly_progress.cases_opened+EXCLUDED.cases_opened",
                   (uid,quantity))
+        update_mission_progress(q,uid,"cases_opened",quantity)
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
                   (uid,-total_price,f"Открытие кейса {case['name']} ×{quantity}"))
         results=[]
@@ -971,6 +1000,7 @@ def upgrade_inventory_gift(inventory_id:int, body:dict, authorization:Optional[s
         else:
             q.execute("UPDATE inventory SET status='burned' WHERE id=%s",(inventory_id,))
             new_inventory_id=None
+        update_mission_progress(q,uid,"upgrade_attempts",1)
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
         balance=q.fetchone()["balance"]
     return {"ok":True,"success":success,"base_chance":round(base_chance_bp/100,2),
@@ -1455,6 +1485,21 @@ def level_from_exp(total_exp: int):
 def add_app_notice(q, tg_id, kind, title, body=""):
     q.execute("INSERT INTO app_notifications(tg_id,kind,title,body) VALUES(%s,%s,%s,%s)",(tg_id,kind,title,body))
 
+def update_mission_progress(q, tg_id, metric, amount=1):
+    if int(amount or 0) <= 0:
+        return
+    q.execute("SELECT id FROM missions WHERE active=TRUE AND metric=%s",(metric,))
+    mission_ids=[int(x["id"]) for x in q.fetchall()]
+    for mission_id in mission_ids:
+        q.execute("""INSERT INTO mission_progress(tg_id,mission_id,period_start,progress)
+          SELECT %s,m.id,CASE WHEN m.period='daily' THEN CURRENT_DATE ELSE date_trunc('week',CURRENT_DATE)::date END,%s
+          FROM missions m WHERE m.id=%s AND m.active=TRUE
+          ON CONFLICT(tg_id,mission_id,period_start) DO UPDATE
+          SET progress=LEAST(mission_progress.progress+EXCLUDED.progress,
+              (SELECT target FROM missions WHERE id=EXCLUDED.mission_id)),
+              updated_at=NOW()
+          WHERE mission_progress.claimed=FALSE""",(tg_id,int(amount),mission_id))
+
 class AlaskaIdInput(BaseModel):
     alaska_id: str = Field(min_length=4,max_length=24,pattern=r"^[A-Za-z0-9_]{4,24}$")
 
@@ -1539,6 +1584,9 @@ def decide_friend_request(request_id:int,decision:str,authorization: Optional[st
         if decision=="accept":
             low,high=sorted((uid,int(req["sender_id"])))
             q.execute("INSERT INTO friendships(user_low,user_high) VALUES(%s,%s) ON CONFLICT DO NOTHING",(low,high))
+            if q.rowcount:
+                update_mission_progress(q,uid,"friends_added",1)
+                update_mission_progress(q,int(req["sender_id"]),"friends_added",1)
             q.execute("UPDATE friend_requests SET status='accepted' WHERE id=%s",(request_id,))
             add_app_notice(q,int(req["sender_id"]),"friend_accepted","Заявка принята","Теперь вы друзья в ALASKA GIFTS.")
         else: q.execute("UPDATE friend_requests SET status='rejected' WHERE id=%s",(request_id,))
@@ -1661,6 +1709,7 @@ def activity_check_in(authorization: Optional[str]=Header(None)):
             if bonus:
                 q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,bonus,"Награда за 7-й день активности"))
             add_app_notice(q,uid,"daily_reward","Ежедневная награда","Начислено 100 EXP"+(" и 10 AC за 7-й день серии." if bonus else "."))
+            update_mission_progress(q,uid,"daily_checkin",1)
             awarded=True
     return {"ok":True,"streak":streak,"exp_reward":100 if awarded else 0,"ac_reward":bonus,"awarded":awarded}
 
@@ -1740,6 +1789,81 @@ def public_profile(user_id:int,authorization: Optional[str]=Header(None)):
                      WHERE ue.tg_id=%s""",(user_id,))
         profile["cosmetics"]=q.fetchall()
     return {"profile":profile}
+
+@app.get("/api/missions")
+def get_missions(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT m.id,m.title,m.description,m.period,m.metric,m.target,m.reward_ac,m.reward_exp,
+          COALESCE(p.progress,0) AS progress,COALESCE(p.claimed,FALSE) AS claimed
+          FROM missions m
+          LEFT JOIN mission_progress p ON p.mission_id=m.id AND p.tg_id=%s
+            AND p.period_start=CASE WHEN m.period='daily' THEN CURRENT_DATE ELSE date_trunc('week',CURRENT_DATE)::date END
+          WHERE m.active=TRUE ORDER BY CASE m.period WHEN 'daily' THEN 1 ELSE 2 END,m.id""",(uid,))
+        rows=q.fetchall()
+    return {"missions":rows}
+
+@app.post("/api/missions/{mission_id}/claim")
+def claim_mission(mission_id:int,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,period,title,target,reward_ac,reward_exp FROM missions WHERE id=%s AND active=TRUE FOR UPDATE",(mission_id,))
+        mission=q.fetchone()
+        if not mission: raise HTTPException(404,"Миссия не найдена")
+        q.execute("""INSERT INTO mission_progress(tg_id,mission_id,period_start,progress)
+          VALUES(%s,%s,CASE WHEN %s='daily' THEN CURRENT_DATE ELSE date_trunc('week',CURRENT_DATE)::date END,0)
+          ON CONFLICT DO NOTHING""",(uid,mission_id,mission["period"]))
+        q.execute("""SELECT progress,claimed FROM mission_progress WHERE tg_id=%s AND mission_id=%s
+          AND period_start=CASE WHEN %s='daily' THEN CURRENT_DATE ELSE date_trunc('week',CURRENT_DATE)::date END FOR UPDATE""",
+          (uid,mission_id,mission["period"]))
+        progress=q.fetchone()
+        if not progress or int(progress["progress"])<int(mission["target"]):
+            raise HTTPException(400,"Миссия ещё не выполнена")
+        if progress["claimed"]: raise HTTPException(409,"Награда за эту миссию уже получена")
+        q.execute("""UPDATE mission_progress SET claimed=TRUE,updated_at=NOW()
+          WHERE tg_id=%s AND mission_id=%s AND period_start=CASE WHEN %s='daily' THEN CURRENT_DATE ELSE date_trunc('week',CURRENT_DATE)::date END""",
+          (uid,mission_id,mission["period"]))
+        if int(mission["reward_ac"]):
+            q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(mission["reward_ac"],uid))
+            q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,mission["reward_ac"],"Награда за миссию: "+mission["title"]))
+        if int(mission["reward_exp"]):
+            q.execute("UPDATE users SET total_exp=total_exp+%s WHERE tg_id=%s",(mission["reward_exp"],uid))
+        add_app_notice(q,uid,"mission_reward","Миссия выполнена: "+mission["title"],
+          ("+"+str(mission["reward_ac"])+" AC " if mission["reward_ac"] else "")+
+          ("+"+str(mission["reward_exp"])+" EXP" if mission["reward_exp"] else ""))
+    return {"ok":True,"reward_ac":mission["reward_ac"],"reward_exp":mission["reward_exp"]}
+
+@app.get("/api/admin/missions")
+def admin_list_missions(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,title,description,period,metric,target,reward_ac,reward_exp,active FROM missions ORDER BY id DESC")
+        rows=q.fetchall()
+    return {"missions":rows}
+
+@app.post("/api/admin/missions")
+def admin_create_mission(body:dict,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    title=str(body.get("title") or "").strip()
+    description=str(body.get("description") or "").strip()
+    period=str(body.get("period") or "daily")
+    metric=str(body.get("metric") or "cases_opened")
+    try:
+        target=int(body.get("target",1)); reward_ac=int(body.get("reward_ac",0)); reward_exp=int(body.get("reward_exp",0))
+    except (TypeError,ValueError): raise HTTPException(400,"Проверь числовые параметры миссии")
+    if len(title)<2 or len(title)>64 or len(description)>240: raise HTTPException(400,"Проверь название и описание миссии")
+    if period not in ("daily","weekly"): raise HTTPException(400,"Период должен быть ежедневным или еженедельным")
+    if metric not in ("cases_opened","daily_checkin","friends_added","upgrade_attempts","gifts_collected"): raise HTTPException(400,"Недопустимый тип прогресса")
+    if not 1<=target<=100000 or not 0<=reward_ac<=100000 or not 0<=reward_exp<=100000 or reward_ac+reward_exp<=0:
+        raise HTTPException(400,"Проверь цель и награду миссии")
+    with db() as c,c.cursor() as q:
+        q.execute("""INSERT INTO missions(title,description,period,metric,target,reward_ac,reward_exp)
+          VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id,title,description,period,metric,target,reward_ac,reward_exp,active""",
+          (title,description,period,metric,target,reward_ac,reward_exp))
+        item=q.fetchone()
+    return {"ok":True,"mission":item}
 
 @app.get("/api/achievements")
 def list_achievements(authorization: Optional[str]=Header(None)):
