@@ -5,7 +5,7 @@ from datetime import datetime, timezone, date
 from typing import Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -2363,3 +2363,208 @@ def profile_history(authorization: Optional[str]=Header(None)):
                      WHERE h.tg_id=%s ORDER BY h.created_at DESC LIMIT 20""",(uid,))
         upgrades=q.fetchall()
     return {"cases":cases,"upgrades":upgrades}
+
+@app.on_event("startup")
+def init_chat_db():
+    if not DATABASE_URL: return
+    with db() as c,c.cursor() as q:
+        q.execute("""
+        CREATE TABLE IF NOT EXISTS chat_privacy(tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,allow_requests TEXT NOT NULL DEFAULT 'all' CHECK(allow_requests IN ('all','friends','none')),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE IF NOT EXISTS chat_blocks(blocker_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,blocked_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(blocker_id,blocked_id),CHECK(blocker_id<>blocked_id));
+        CREATE TABLE IF NOT EXISTS chat_requests(id BIGSERIAL PRIMARY KEY,sender_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,receiver_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','rejected','cancelled')),conversation_id BIGINT,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(sender_id,receiver_id),CHECK(sender_id<>receiver_id));
+        CREATE TABLE IF NOT EXISTS chat_conversations(id BIGSERIAL PRIMARY KEY,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),last_message_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE TABLE IF NOT EXISTS chat_members(conversation_id BIGINT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(conversation_id,tg_id));
+        CREATE TABLE IF NOT EXISTS chat_messages(id BIGSERIAL PRIMARY KEY,conversation_id BIGINT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,sender_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,body TEXT NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),edited_at TIMESTAMPTZ,deleted_at TIMESTAMPTZ);
+        CREATE INDEX IF NOT EXISTS chat_messages_conversation_idx ON chat_messages(conversation_id,id DESC);
+        CREATE TABLE IF NOT EXISTS chat_reports(id BIGSERIAL PRIMARY KEY,message_id BIGINT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,reporter_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,reason TEXT NOT NULL,details TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','dismissed')),reviewed_by BIGINT,reviewed_at TIMESTAMPTZ,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(message_id,reporter_id));
+        CREATE TABLE IF NOT EXISTS chat_sanctions(tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,muted_until TIMESTAMPTZ,reason TEXT NOT NULL DEFAULT '',updated_by BIGINT,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+        CREATE INDEX IF NOT EXISTS chat_reports_status_idx ON chat_reports(status,created_at DESC);
+        """)
+
+class ChatConnections:
+    def __init__(self): self.active={}
+    async def send_user(self,uid,payload):
+        dead=[]
+        for ws in list(self.active.get(uid,set())):
+            try: await ws.send_json(payload)
+            except Exception: dead.append(ws)
+        for ws in dead: self.disconnect(uid,ws)
+    def disconnect(self,uid,ws):
+        self.active.get(uid,set()).discard(ws)
+        if not self.active.get(uid): self.active.pop(uid,None)
+chat_connections=ChatConnections()
+
+def chat_user(authorization):
+    user=current_user(authorization); ensure_user(user); return user
+def chat_member(q,cid,uid):
+    q.execute("SELECT 1 FROM chat_members WHERE conversation_id=%s AND tg_id=%s",(cid,uid)); return bool(q.fetchone())
+def chat_friendship(q,a,b):
+    low,high=sorted((int(a),int(b)))
+    q.execute("SELECT 1 FROM friendships WHERE user_low=%s AND user_high=%s",(low,high)); return bool(q.fetchone())
+
+@app.get("/api/chat/bootstrap")
+def chat_bootstrap(authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("INSERT INTO chat_privacy(tg_id) VALUES(%s) ON CONFLICT DO NOTHING",(uid,))
+        q.execute("SELECT allow_requests FROM chat_privacy WHERE tg_id=%s",(uid,)); privacy=q.fetchone()["allow_requests"]
+        q.execute("SELECT r.id,r.created_at,u.tg_id AS user_id,u.alaska_id,u.first_name,u.username FROM chat_requests r JOIN users u ON u.tg_id=r.sender_id WHERE r.receiver_id=%s AND r.status='pending' ORDER BY r.created_at DESC LIMIT 100",(uid,)); incoming=q.fetchall()
+        q.execute("SELECT r.id,r.created_at,u.tg_id AS user_id,u.alaska_id,u.first_name,u.username FROM chat_requests r JOIN users u ON u.tg_id=r.receiver_id WHERE r.sender_id=%s AND r.status='pending' ORDER BY r.created_at DESC LIMIT 100",(uid,)); outgoing=q.fetchall()
+        q.execute("""SELECT c.id,c.last_message_at,u.tg_id AS other_id,u.alaska_id,u.first_name,u.username,
+          (SELECT body FROM chat_messages m WHERE m.conversation_id=c.id AND m.deleted_at IS NULL ORDER BY m.id DESC LIMIT 1) AS last_message
+          FROM chat_members mine JOIN chat_conversations c ON c.id=mine.conversation_id JOIN chat_members other ON other.conversation_id=c.id AND other.tg_id<>%s JOIN users u ON u.tg_id=other.tg_id
+          WHERE mine.tg_id=%s ORDER BY c.last_message_at DESC""",(uid,uid)); conversations=q.fetchall()
+        for row in conversations: row["display_name"]=row.get("first_name") or row.get("alaska_id") or "Игрок"
+    return {"privacy":privacy,"incoming":incoming,"outgoing":outgoing,"conversations":conversations}
+
+@app.post("/api/chat/requests")
+def chat_send_request(body:dict,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"]); alaska_id=str(body.get("alaska_id") or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9_]{4,24}",alaska_id): raise HTTPException(400,"Укажи корректный ALASKA ID")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id FROM users WHERE LOWER(alaska_id)=%s",(alaska_id,)); target=q.fetchone()
+        if not target: raise HTTPException(404,"Игрок не найден")
+        other=int(target["tg_id"])
+        if other==uid: raise HTTPException(400,"Нельзя написать самому себе")
+        q.execute("SELECT 1 FROM chat_blocks WHERE (blocker_id=%s AND blocked_id=%s) OR (blocker_id=%s AND blocked_id=%s)",(uid,other,other,uid))
+        if q.fetchone(): raise HTTPException(403,"Переписка недоступна")
+        q.execute("SELECT 1 FROM chat_members a JOIN chat_members b ON b.conversation_id=a.conversation_id WHERE a.tg_id=%s AND b.tg_id=%s",(uid,other))
+        if q.fetchone(): raise HTTPException(409,"У вас уже есть переписка")
+        q.execute("SELECT allow_requests FROM chat_privacy WHERE tg_id=%s",(other,)); setting=q.fetchone(); allow=(setting or {}).get("allow_requests","all")
+        if allow=="none" or (allow=="friends" and not chat_friendship(q,uid,other)): raise HTTPException(403,"Этот игрок не принимает запросы на переписку")
+        q.execute("SELECT id FROM chat_requests WHERE sender_id=%s AND receiver_id=%s AND status='pending'",(other,uid))
+        if q.fetchone(): raise HTTPException(409,"У этого игрока уже есть запрос — открой входящие")
+        q.execute("INSERT INTO chat_requests(sender_id,receiver_id,status) VALUES(%s,%s,'pending') ON CONFLICT(sender_id,receiver_id) DO UPDATE SET status='pending',updated_at=NOW(),created_at=NOW() RETURNING id",(uid,other)); request_id=q.fetchone()["id"]
+        add_app_notice(q,other,"chat_request","Новый запрос на переписку",f"{u.get('first_name') or 'Игрок'} хочет начать с вами переписку.")
+    return {"ok":True,"request_id":request_id}
+
+@app.post("/api/chat/requests/{request_id}/decision")
+def chat_decide_request(request_id:int,body:dict,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"]); decision=str(body.get("decision") or "")
+    if decision not in ("accept","reject"): raise HTTPException(400,"Некорректное действие")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT * FROM chat_requests WHERE id=%s AND receiver_id=%s AND status='pending' FOR UPDATE",(request_id,uid)); req=q.fetchone()
+        if not req: raise HTTPException(404,"Запрос не найден")
+        if decision=="reject":
+            q.execute("UPDATE chat_requests SET status='rejected',updated_at=NOW() WHERE id=%s",(request_id,)); return {"ok":True,"status":"rejected"}
+        q.execute("SELECT 1 FROM chat_blocks WHERE (blocker_id=%s AND blocked_id=%s) OR (blocker_id=%s AND blocked_id=%s)",(uid,req["sender_id"],req["sender_id"],uid))
+        if q.fetchone(): raise HTTPException(403,"Переписка недоступна")
+        q.execute("INSERT INTO chat_conversations DEFAULT VALUES RETURNING id"); cid=q.fetchone()["id"]
+        q.execute("INSERT INTO chat_members(conversation_id,tg_id) VALUES(%s,%s),(%s,%s)",(cid,uid,cid,req["sender_id"]))
+        q.execute("UPDATE chat_requests SET status='accepted',conversation_id=%s,updated_at=NOW() WHERE id=%s",(cid,request_id))
+        add_app_notice(q,req["sender_id"],"chat_accepted","Запрос принят","Ваш запрос на переписку принят.")
+    return {"ok":True,"status":"accepted","conversation_id":cid}
+
+@app.get("/api/chat/conversations/{conversation_id}/messages")
+def chat_messages(conversation_id:int,authorization:Optional[str]=Header(None),before_id:Optional[int]=None):
+    u=chat_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        if not chat_member(q,conversation_id,uid): raise HTTPException(404,"Переписка не найдена")
+        q.execute("""SELECT m.id,m.sender_id,m.body,m.created_at,m.edited_at,m.deleted_at,u.alaska_id,u.first_name,u.username FROM chat_messages m JOIN users u ON u.tg_id=m.sender_id WHERE m.conversation_id=%s AND (%s IS NULL OR m.id<%s) ORDER BY m.id DESC LIMIT 60""",(conversation_id,before_id,before_id)); rows=q.fetchall()
+    rows.reverse()
+    for row in rows:
+        if row.get("deleted_at"): row["body"]="Сообщение удалено"
+    return {"messages":rows}
+
+@app.post("/api/chat/conversations/{conversation_id}/messages")
+async def chat_send_message(conversation_id:int,body:dict,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"]); message=str(body.get("body") or "").strip()
+    if not message or len(message)>2000: raise HTTPException(400,"Сообщение должно содержать от 1 до 2000 символов")
+    with db() as c,c.cursor() as q:
+        if not chat_member(q,conversation_id,uid): raise HTTPException(404,"Переписка не найдена")
+        q.execute("SELECT tg_id FROM chat_members WHERE conversation_id=%s AND tg_id<>%s",(conversation_id,uid)); peer=q.fetchone()
+        if not peer: raise HTTPException(404,"Собеседник не найден")
+        other=int(peer["tg_id"])
+        q.execute("SELECT 1 FROM chat_blocks WHERE (blocker_id=%s AND blocked_id=%s) OR (blocker_id=%s AND blocked_id=%s)",(uid,other,other,uid))
+        if q.fetchone(): raise HTTPException(403,"Переписка недоступна")
+        q.execute("SELECT reason FROM chat_sanctions WHERE tg_id=%s AND muted_until>NOW()",(uid,)); sanction=q.fetchone()
+        if sanction: raise HTTPException(403,"Отправка сообщений ограничена: "+(sanction["reason"] or "временное ограничение"))
+        q.execute("SELECT COUNT(*) AS n FROM chat_messages WHERE sender_id=%s AND created_at>NOW()-INTERVAL '1 minute'",(uid,))
+        if q.fetchone()["n"]>=12: raise HTTPException(429,"Слишком часто. Подожди немного.")
+        q.execute("INSERT INTO chat_messages(conversation_id,sender_id,body) VALUES(%s,%s,%s) RETURNING id,sender_id,body,created_at",(conversation_id,uid,message)); item=q.fetchone()
+        q.execute("UPDATE chat_conversations SET last_message_at=NOW() WHERE id=%s",(conversation_id,))
+        q.execute("SELECT alaska_id,first_name,username FROM users WHERE tg_id=%s",(uid,)); sender=q.fetchone()
+        item.update(sender or {})
+        add_app_notice(q,other,"chat_message","Новое сообщение","Вам пришло новое сообщение в ALASKA CHAT.")
+    await chat_connections.send_user(other,{"type":"message","conversation_id":conversation_id,"message":dict(item)})
+    await chat_connections.send_user(uid,{"type":"message","conversation_id":conversation_id,"message":dict(item)})
+    return {"ok":True,"message":item}
+
+@app.put("/api/chat/privacy")
+def chat_set_privacy(body:dict,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"]); value=str(body.get("allow_requests") or "")
+    if value not in ("all","friends","none"): raise HTTPException(400,"Некорректная настройка приватности")
+    with db() as c,c.cursor() as q:
+        q.execute("INSERT INTO chat_privacy(tg_id,allow_requests) VALUES(%s,%s) ON CONFLICT(tg_id) DO UPDATE SET allow_requests=EXCLUDED.allow_requests,updated_at=NOW()",(uid,value))
+    return {"ok":True,"allow_requests":value}
+
+@app.post("/api/chat/conversations/{conversation_id}/block")
+def chat_block_user(conversation_id:int,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        if not chat_member(q,conversation_id,uid): raise HTTPException(404,"Переписка не найдена")
+        q.execute("SELECT tg_id FROM chat_members WHERE conversation_id=%s AND tg_id<>%s",(conversation_id,uid)); peer=q.fetchone()
+        if not peer: raise HTTPException(404,"Собеседник не найден")
+        q.execute("INSERT INTO chat_blocks(blocker_id,blocked_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,peer["tg_id"]))
+    return {"ok":True}
+
+@app.delete("/api/chat/messages/{message_id}")
+def chat_delete_message(message_id:int,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("UPDATE chat_messages SET deleted_at=NOW(),body='' WHERE id=%s AND sender_id=%s AND deleted_at IS NULL RETURNING id",(message_id,uid))
+        if not q.fetchone(): raise HTTPException(404,"Сообщение не найдено")
+    return {"ok":True}
+
+@app.post("/api/chat/messages/{message_id}/report")
+def chat_report_message(message_id:int,body:dict,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"]); reason=str(body.get("reason") or "other").strip(); details=str(body.get("details") or "").strip()
+    if reason not in ("spam","harassment","scam","inappropriate","other") or len(details)>500: raise HTTPException(400,"Проверь причину жалобы")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT m.id FROM chat_messages m JOIN chat_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=%s AND cm.tg_id=%s AND m.sender_id<>%s AND m.deleted_at IS NULL",(message_id,uid,uid))
+        if not q.fetchone(): raise HTTPException(404,"Сообщение недоступно для жалобы")
+        q.execute("INSERT INTO chat_reports(message_id,reporter_id,reason,details) VALUES(%s,%s,%s,%s) ON CONFLICT(message_id,reporter_id) DO NOTHING RETURNING id",(message_id,uid,reason,details))
+        if not q.fetchone(): raise HTTPException(409,"Вы уже пожаловались на это сообщение")
+    return {"ok":True}
+
+@app.get("/api/admin/chat/reports")
+def admin_chat_reports(status:str="open",authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    if status not in ("open","reviewed","dismissed","all"): raise HTTPException(400,"Некорректный статус")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT r.id,r.reason,r.details,r.status,r.created_at,m.id AS message_id,m.body AS message_body,m.sender_id,su.alaska_id AS sender_alaska_id,su.first_name AS sender_name,ru.alaska_id AS reporter_alaska_id,ru.first_name AS reporter_name FROM chat_reports r JOIN chat_messages m ON m.id=r.message_id JOIN users su ON su.tg_id=m.sender_id JOIN users ru ON ru.tg_id=r.reporter_id WHERE (%s='all' OR r.status=%s) ORDER BY r.created_at DESC LIMIT 200""",(status,status)); rows=q.fetchall()
+    return {"reports":rows}
+
+@app.post("/api/admin/chat/reports/{report_id}/review")
+def admin_review_chat_report(report_id:int,body:dict,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    action=str(body.get("action") or "")
+    if action not in ("reviewed","dismissed","mute_1h","mute_24h","mute_7d"): raise HTTPException(400,"Некорректное действие")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT r.id,m.sender_id FROM chat_reports r JOIN chat_messages m ON m.id=r.message_id WHERE r.id=%s FOR UPDATE",(report_id,)); row=q.fetchone()
+        if not row: raise HTTPException(404,"Жалоба не найдена")
+        if action.startswith("mute_"):
+            duration={"mute_1h":"1 hour","mute_24h":"24 hours","mute_7d":"7 days"}[action]
+            q.execute("INSERT INTO chat_sanctions(tg_id,muted_until,reason,updated_by) VALUES(%s,NOW()+(%s)::interval,'Ограничение за нарушение правил ALASKA CHAT',%s) ON CONFLICT(tg_id) DO UPDATE SET muted_until=EXCLUDED.muted_until,reason=EXCLUDED.reason,updated_by=EXCLUDED.updated_by,updated_at=NOW()",(row["sender_id"],duration,admin))
+            q.execute("UPDATE chat_reports SET status='reviewed',reviewed_by=%s,reviewed_at=NOW() WHERE id=%s",(admin,report_id))
+        else:
+            q.execute("UPDATE chat_reports SET status=%s,reviewed_by=%s,reviewed_at=NOW() WHERE id=%s",(action,admin,report_id))
+    return {"ok":True,"status":"reviewed" if action.startswith("mute_") else action}
+
+@app.websocket("/ws/chat")
+async def chat_websocket(websocket:WebSocket):
+    await websocket.accept(); uid=None
+    try:
+        auth=await websocket.receive_json(); raw=str(auth.get("init_data") or "")
+        if not raw: await websocket.close(code=4401); return
+        user=verify_init_data(raw); uid=int(user["id"]); ensure_user(user)
+        await websocket.send_json({"type":"ready"}); chat_connections.active.setdefault(uid,set()).add(websocket)
+        while True:
+            payload=await websocket.receive_json()
+            if payload.get("type")=="ping": await websocket.send_json({"type":"pong"})
+    except WebSocketDisconnect: pass
+    except Exception as exc: print("ALASKA CHAT websocket closed:",exc)
+    finally:
+        if uid is not None: chat_connections.disconnect(uid,websocket)
