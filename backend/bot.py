@@ -125,6 +125,115 @@ async def process_withdrawal_action(request_id: int, admin_id: int, action: str)
     return await asyncio.to_thread(send)
 
 
+async def call_staff_api(path: str, payload: dict):
+    def send():
+        data = json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(
+            API_URL + path,
+            data=data,
+            headers={"Content-Type": "application/json", "X-Bot-Token": TOKEN},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+    return await asyncio.to_thread(send)
+
+
+@dp.message(Command("setadmin"))
+async def set_admin_command(message: Message):
+    parts = (message.text or "").split()
+    if not message.from_user or len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Использование: /setadmin TELEGRAM_ID")
+        return
+    try:
+        result = await call_staff_api("/api/bot/staff/admin", {
+            "actor_id": message.from_user.id, "target_id": int(parts[1]), "action": "add"
+        })
+        await message.answer(f"✅ Пользователь {result['user_id']} назначен администратором ALASKA GIFTS.")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        await message.answer("⛔ " + (detail[:300] or "Не удалось назначить администратора."))
+    except Exception as exc:
+        print("setadmin failed:", exc)
+        await message.answer("Не удалось связаться с сервером.")
+
+
+@dp.message(Command("deladmin"))
+async def del_admin_command(message: Message):
+    parts = (message.text or "").split()
+    if not message.from_user or len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Использование: /deladmin TELEGRAM_ID")
+        return
+    try:
+        result = await call_staff_api("/api/bot/staff/admin", {
+            "actor_id": message.from_user.id, "target_id": int(parts[1]), "action": "remove"
+        })
+        await message.answer(f"✅ Роль администратора снята с пользователя {result['user_id']}.")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        await message.answer("⛔ " + (detail[:300] or "Не удалось снять роль."))
+    except Exception as exc:
+        print("deladmin failed:", exc)
+        await message.answer("Не удалось связаться с сервером.")
+
+
+@dp.message(Command("setmoderator"))
+async def set_moderator_command(message: Message):
+    parts = (message.text or "").split()
+    if not message.from_user or len(parts) < 2 or not parts[1].isdigit():
+        await message.answer("Использование: /setmoderator TELEGRAM_ID [chat_reports,user_moderation,view_users,profile_labels]")
+        return
+    allowed = {"chat_reports", "user_moderation", "view_users", "profile_labels"}
+    permissions = parts[2].split(",") if len(parts) > 2 else ["chat_reports", "user_moderation", "view_users"]
+    if any(item not in allowed for item in permissions):
+        await message.answer("Неизвестное право. Доступно: " + ", ".join(sorted(allowed)))
+        return
+    try:
+        result = await call_staff_api("/api/bot/staff/moderator", {
+            "actor_id": message.from_user.id, "target_id": int(parts[1]),
+            "action": "add", "permissions": permissions
+        })
+        await message.answer(f"✅ Пользователь {result['user_id']} назначен модератором. Права: {', '.join(permissions)}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        await message.answer("⛔ " + (detail[:300] or "Не удалось назначить модератора."))
+    except Exception as exc:
+        print("setmoderator failed:", exc)
+        await message.answer("Не удалось связаться с сервером.")
+
+
+@dp.message(Command("delmoderator"))
+async def del_moderator_command(message: Message):
+    parts = (message.text or "").split()
+    if not message.from_user or len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Использование: /delmoderator TELEGRAM_ID")
+        return
+    try:
+        result = await call_staff_api("/api/bot/staff/moderator", {
+            "actor_id": message.from_user.id, "target_id": int(parts[1]), "action": "remove"
+        })
+        await message.answer(f"✅ Роль модератора снята с пользователя {result['user_id']}.")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        await message.answer("⛔ " + (detail[:300] or "Не удалось снять роль."))
+    except Exception as exc:
+        print("delmoderator failed:", exc)
+        await message.answer("Не удалось связаться с сервером.")
+
+
+@dp.message(Command("staffhelp"))
+async def staff_help_command(message: Message):
+    await message.answer(
+        "🛡 <b>Команды команды ALASKA</b>\\n\\n"
+        "/setadmin ID — назначить администратора (только создатель)\\n"
+        "/deladmin ID — снять администратора (только создатель)\\n"
+        "/setmoderator ID — назначить модератора\\n"
+        "/setmoderator ID chat_reports,user_moderation,view_users,profile_labels — выбрать права\\n"
+        "/delmoderator ID — снять модератора",
+        parse_mode="HTML",
+    )
+
+
 @dp.callback_query()
 async def withdrawal_callback(callback: CallbackQuery):
     data = callback.data or ""
