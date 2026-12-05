@@ -1494,3 +1494,101 @@ def admin_analytics(period:str="7d",authorization: Optional[str]=Header(None)):
         for p in top: p.update(level_from_exp(p["total_exp"]))
     return {"period":period,"users":users,"active_users":active,"opens":opens,"gifts":gifts,"referrals":referrals,"ac":ledger,"total_exp":exp,"top_levels":top}
 
+
+
+class SeasonEventInput(BaseModel):
+    title: str = Field(min_length=2,max_length=80)
+    starts_at: Optional[datetime] = None
+    ends_at: Optional[datetime] = None
+    active: bool = False
+
+@app.post("/api/activity/check-in")
+def activity_check_in(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT streak_day FROM daily_activity WHERE tg_id=%s AND activity_date=CURRENT_DATE",(uid,))
+        today=q.fetchone()
+        if today:
+            streak=int(today["streak_day"]); awarded=False; bonus=0
+        else:
+            q.execute("SELECT activity_date,streak_day FROM daily_activity WHERE tg_id=%s ORDER BY activity_date DESC LIMIT 1",(uid,))
+            previous=q.fetchone()
+            streak=int(previous["streak_day"])+1 if previous and previous["activity_date"]==date.today()-__import__("datetime").timedelta(days=1) else 1
+            bonus=10 if streak%7==0 else 0
+            q.execute("INSERT INTO daily_activity(tg_id,activity_date,streak_day) VALUES(%s,CURRENT_DATE,%s)",(uid,streak))
+            q.execute("UPDATE users SET total_exp=total_exp+100,balance=balance+%s WHERE tg_id=%s",(bonus,uid))
+            if bonus:
+                q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,bonus,"Награда за 7-й день активности"))
+            add_app_notice(q,uid,"daily_reward","Ежедневная награда","Начислено 100 EXP"+(" и 10 AC за 7-й день серии." if bonus else "."))
+            awarded=True
+    return {"ok":True,"streak":streak,"exp_reward":100 if awarded else 0,"ac_reward":bonus,"awarded":awarded}
+
+@app.get("/api/activity")
+def get_activity(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT streak_day,activity_date FROM daily_activity WHERE tg_id=%s ORDER BY activity_date DESC LIMIT 1",(uid,))
+        last=q.fetchone()
+        q.execute("SELECT cases_opened,claimed FROM weekly_progress WHERE tg_id=%s AND week_start=date_trunc('week',CURRENT_DATE)::date",(uid,))
+        week=q.fetchone() or {"cases_opened":0,"claimed":False}
+    return {"streak":int(last["streak_day"]) if last and last["activity_date"]==date.today() else 0,"weekly":{"cases_opened":week["cases_opened"],"target":20,"reward":50,"claimed":week["claimed"]}}
+
+@app.post("/api/activity/weekly-claim")
+def claim_weekly_activity(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT cases_opened,claimed FROM weekly_progress WHERE tg_id=%s AND week_start=date_trunc('week',CURRENT_DATE)::date FOR UPDATE",(uid,))
+        row=q.fetchone()
+        if not row or int(row["cases_opened"])<20: raise HTTPException(400,"Сначала открой 20 кейсов за эту неделю")
+        if row["claimed"]: raise HTTPException(409,"Награда за эту неделю уже получена")
+        q.execute("UPDATE weekly_progress SET claimed=TRUE WHERE tg_id=%s AND week_start=date_trunc('week',CURRENT_DATE)::date",(uid,))
+        q.execute("UPDATE users SET balance=balance+50 WHERE tg_id=%s",(uid,))
+        q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,50,'Еженедельное задание: 20 кейсов')",(uid,))
+        add_app_notice(q,uid,"weekly_reward","Еженедельное задание выполнено","Начислено 50 AC за открытие 20 кейсов.")
+    return {"ok":True,"reward":50}
+
+@app.get("/api/season")
+def get_season():
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,title,theme,starts_at,ends_at,active FROM seasonal_events WHERE active=TRUE AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW()) ORDER BY id DESC LIMIT 1")
+        event=q.fetchone()
+    return {"event":event,"winter_hub":{"title":"ALASKA WINTER","theme":"winter","status":"coming_soon"}}
+
+@app.post("/api/admin/season")
+def configure_season(body:SeasonEventInput,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    if body.starts_at and body.ends_at and body.ends_at<=body.starts_at: raise HTTPException(400,"Дата окончания должна быть позже даты начала")
+    with db() as c,c.cursor() as q:
+        if body.active: q.execute("UPDATE seasonal_events SET active=FALSE")
+        q.execute("INSERT INTO seasonal_events(title,theme,starts_at,ends_at,active) VALUES(%s,'winter',%s,%s,%s) RETURNING id",(body.title,body.starts_at,body.ends_at,body.active))
+        event=q.fetchone()
+    return {"ok":True,"event":event}
+
+@app.post("/api/notifications/read-all")
+def read_all_notifications(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q: q.execute("UPDATE app_notifications SET read_at=NOW() WHERE tg_id=%s AND read_at IS NULL",(uid,))
+    return {"ok":True}
+
+@app.delete("/api/notifications")
+def clear_notifications(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q: q.execute("DELETE FROM app_notifications WHERE tg_id=%s",(uid,))
+    return {"ok":True}
+
+@app.get("/api/profile/{user_id}")
+def public_profile(user_id:int,authorization: Optional[str]=Header(None)):
+    current_user(authorization)
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT tg_id,alaska_id,first_name,profile_bio,favorite_gift_id,featured_achievements,balance,total_exp,
+                     (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=users.tg_id AND i.status='active') AS gift_count
+                     FROM users WHERE tg_id=%s""",(user_id,))
+        profile=q.fetchone()
+        if not profile: raise HTTPException(404,"Профиль не найден")
+        q.execute("SELECT g.name,g.emoji FROM gifts g WHERE g.id=%s",(profile["favorite_gift_id"],))
+        profile["favorite_gift"]=q.fetchone()
+        profile.update(level_from_exp(profile["total_exp"]))
+        q.execute("SELECT achievement_key,reward,unlocked_at FROM user_achievements WHERE tg_id=%s ORDER BY unlocked_at DESC LIMIT 20",(user_id,))
+        profile["achievements"]=q.fetchall()
+    return {"profile":profile}
