@@ -113,6 +113,12 @@ def init_db():
         ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_reason TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_by BIGINT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS total_exp BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS alaska_id TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_bio TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS favorite_gift_id BIGINT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS featured_achievements TEXT[] NOT NULL DEFAULT '{}';
+        CREATE UNIQUE INDEX IF NOT EXISTS users_alaska_id_lower_unique ON users(LOWER(alaska_id)) WHERE alaska_id IS NOT NULL;
         CREATE TABLE IF NOT EXISTS app_settings(
           key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT ''
         );
@@ -217,6 +223,41 @@ def init_db():
           tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,
           progress_count INTEGER NOT NULL DEFAULT 0 CHECK(progress_count >= 0),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS friendships(
+          user_low BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          user_high BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY(user_low,user_high), CHECK(user_low < user_high)
+        );
+        CREATE TABLE IF NOT EXISTS friend_requests(
+          id BIGSERIAL PRIMARY KEY,
+          sender_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          receiver_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','rejected','cancelled')),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          UNIQUE(sender_id,receiver_id), CHECK(sender_id <> receiver_id)
+        );
+        CREATE TABLE IF NOT EXISTS app_notifications(
+          id BIGSERIAL PRIMARY KEY, tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+          read_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS app_notifications_user_created ON app_notifications(tg_id,created_at DESC);
+        CREATE TABLE IF NOT EXISTS daily_activity(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          activity_date DATE NOT NULL, streak_day INTEGER NOT NULL,
+          PRIMARY KEY(tg_id,activity_date)
+        );
+        CREATE TABLE IF NOT EXISTS weekly_progress(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          week_start DATE NOT NULL, cases_opened INTEGER NOT NULL DEFAULT 0,
+          claimed BOOLEAN NOT NULL DEFAULT FALSE, PRIMARY KEY(tg_id,week_start)
+        );
+        CREATE TABLE IF NOT EXISTS seasonal_events(
+          id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, theme TEXT NOT NULL DEFAULT 'winter',
+          starts_at TIMESTAMPTZ, ends_at TIMESTAMPTZ, active BOOLEAN NOT NULL DEFAULT FALSE,
+          config JSONB NOT NULL DEFAULT '{}'::jsonb
         );
         CREATE TABLE IF NOT EXISTS promo_codes(
           id BIGSERIAL PRIMARY KEY,
@@ -626,8 +667,10 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
         if not rewards: raise HTTPException(409,"В кейсе пока нет наград")
         import random
         selected_rewards=random.choices(rewards,weights=[x["weight"] for x in rewards],k=quantity)
-        q.execute("UPDATE users SET balance=balance-%s,cases_opened=cases_opened+%s WHERE tg_id=%s",
-                  (total_price,quantity,uid))
+        q.execute("UPDATE users SET balance=balance-%s,cases_opened=cases_opened+%s,total_exp=total_exp+%s WHERE tg_id=%s",
+                  (total_price,quantity,total_price,uid))
+        q.execute("INSERT INTO weekly_progress(tg_id,week_start,cases_opened) VALUES(%s,date_trunc('week',CURRENT_DATE)::date,%s) ON CONFLICT(tg_id,week_start) DO UPDATE SET cases_opened=weekly_progress.cases_opened+EXCLUDED.cases_opened",
+                  (uid,quantity))
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
                   (uid,-total_price,f"Открытие кейса {case['name']} ×{quantity}"))
         results=[]
@@ -1263,4 +1306,186 @@ def admin_set_user_block(user_id:int, body:AdminBlockInput, authorization:Option
                      blocked_by=CASE WHEN %s THEN %s ELSE NULL END WHERE tg_id=%s""",
                   (body.blocked,body.reason.strip() if body.blocked else "",body.blocked,body.blocked,admin,user_id))
     return {"ok":True,"blocked":body.blocked}
+
+
+
+# ALASKA community systems: internal IDs, friends, rankings and analytics.
+def level_from_exp(total_exp: int):
+    exp=max(0,int(total_exp or 0)); level=1; remaining=exp
+    while remaining >= level*1000:
+        remaining -= level*1000
+        level += 1
+    return {"level":level,"exp":exp,"level_exp":remaining,"next_level_exp":level*1000}
+
+def add_app_notice(q, tg_id, kind, title, body=""):
+    q.execute("INSERT INTO app_notifications(tg_id,kind,title,body) VALUES(%s,%s,%s,%s)",(tg_id,kind,title,body))
+
+class AlaskaIdInput(BaseModel):
+    alaska_id: str = Field(min_length=4,max_length=24,pattern=r"^[A-Za-z0-9_]{4,24}$")
+
+class FriendRequestInput(BaseModel):
+    alaska_id: str = Field(min_length=4,max_length=24)
+
+class ProfileShowcaseInput(BaseModel):
+    bio: str = Field(default="",max_length=160)
+    favorite_gift_id: Optional[int] = None
+    featured_achievements: list[str] = Field(default_factory=list,max_length=3)
+
+@app.put("/api/profile/alaska-id")
+def set_alaska_id(body: AlaskaIdInput, authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); value=body.alaska_id.lower()
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT alaska_id FROM users WHERE tg_id=%s FOR UPDATE",(uid,))
+        if not q.fetchone(): raise HTTPException(404,"Профиль не найден")
+        q.execute("UPDATE users SET alaska_id=%s WHERE tg_id=%s",(value,uid))
+    return {"ok":True,"alaska_id":value}
+
+@app.get("/api/friends/search")
+def search_friend(alaska_id: str, authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); value=alaska_id.strip().lower()
+    if not re.fullmatch(r"[a-z0-9_]{4,24}",value): raise HTTPException(400,"Некорректный ALASKA ID")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id,alaska_id,first_name,total_exp,balance FROM users WHERE LOWER(alaska_id)=%s AND tg_id<>%s",(value,uid))
+        row=q.fetchone()
+    if not row: raise HTTPException(404,"Пользователь не найден")
+    row.update(level_from_exp(row["total_exp"]))
+    return {"user":row}
+
+@app.post("/api/friends/request")
+def send_friend_request(body: FriendRequestInput, authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); value=body.alaska_id.strip().lower()
+    if not re.fullmatch(r"[a-z0-9_]{4,24}",value): raise HTTPException(400,"Некорректный ALASKA ID")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id,alaska_id FROM users WHERE LOWER(alaska_id)=%s",(value,)); target=q.fetchone()
+        if not target: raise HTTPException(404,"Пользователь не найден")
+        other=int(target["tg_id"])
+        if other==uid: raise HTTPException(400,"Нельзя добавить самого себя")
+        low,high=sorted((uid,other))
+        q.execute("SELECT 1 FROM friendships WHERE user_low=%s AND user_high=%s",(low,high))
+        if q.fetchone(): raise HTTPException(409,"Вы уже друзья")
+        q.execute("SELECT 1 FROM friend_requests WHERE sender_id=%s AND receiver_id=%s AND status='pending'",(other,uid))
+        incoming=q.fetchone()
+        if incoming: raise HTTPException(409,"У этого пользователя уже есть заявка для вас — примите её")
+        q.execute("INSERT INTO friend_requests(sender_id,receiver_id) VALUES(%s,%s) ON CONFLICT(sender_id,receiver_id) DO UPDATE SET status='pending',created_at=NOW() RETURNING id",(uid,other))
+        add_app_notice(q,other,"friend_request","Новая заявка в друзья", "Пользователь "+(u.get("first_name") or "Игрок")+" отправил вам заявку.")
+    return {"ok":True}
+
+@app.get("/api/friends")
+def get_friends(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.total_exp,u.balance,
+                     (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
+                     FROM friendships f JOIN users u ON u.tg_id=CASE WHEN f.user_low=%s THEN f.user_high ELSE f.user_low END
+                     WHERE f.user_low=%s OR f.user_high=%s ORDER BY u.alaska_id""",(uid,uid,uid))
+        friends=q.fetchall()
+        for p in friends: p.update(level_from_exp(p["total_exp"]))
+        q.execute("""SELECT r.id,r.sender_id,r.receiver_id,r.created_at,u.alaska_id,u.first_name
+                     FROM friend_requests r JOIN users u ON u.tg_id=r.sender_id
+                     WHERE r.receiver_id=%s AND r.status='pending' ORDER BY r.created_at DESC""",(uid,))
+        incoming=q.fetchall()
+        q.execute("""SELECT r.id,r.receiver_id,u.alaska_id,u.first_name
+                     FROM friend_requests r JOIN users u ON u.tg_id=r.receiver_id
+                     WHERE r.sender_id=%s AND r.status='pending' ORDER BY r.created_at DESC""",(uid,))
+        outgoing=q.fetchall()
+    return {"friends":friends,"incoming":incoming,"outgoing":outgoing}
+
+@app.post("/api/friends/requests/{request_id}/{decision}")
+def decide_friend_request(request_id:int,decision:str,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    if decision not in ("accept","reject"): raise HTTPException(400,"Недопустимое действие")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT sender_id FROM friend_requests WHERE id=%s AND receiver_id=%s AND status='pending' FOR UPDATE",(request_id,uid))
+        req=q.fetchone()
+        if not req: raise HTTPException(404,"Заявка не найдена")
+        if decision=="accept":
+            low,high=sorted((uid,int(req["sender_id"])))
+            q.execute("INSERT INTO friendships(user_low,user_high) VALUES(%s,%s) ON CONFLICT DO NOTHING",(low,high))
+            q.execute("UPDATE friend_requests SET status='accepted' WHERE id=%s",(request_id,))
+            add_app_notice(q,int(req["sender_id"]),"friend_accepted","Заявка принята","Теперь вы друзья в ALASKA GIFTS.")
+        else: q.execute("UPDATE friend_requests SET status='rejected' WHERE id=%s",(request_id,))
+    return {"ok":True}
+
+@app.delete("/api/friends/{friend_id}")
+def delete_friend(friend_id:int,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); low,high=sorted((uid,friend_id))
+    with db() as c,c.cursor() as q:
+        q.execute("DELETE FROM friendships WHERE user_low=%s AND user_high=%s",(low,high))
+        if q.rowcount==0: raise HTTPException(404,"Друг не найден")
+    return {"ok":True}
+
+@app.get("/api/ratings")
+def get_ratings(kind:str="balance",scope:str="global",authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    if kind not in ("balance","level","gifts"): raise HTTPException(400,"Некорректная категория")
+    if scope not in ("global","friends"): raise HTTPException(400,"Некорректная область")
+    with db() as c,c.cursor() as q:
+        if scope=="friends":
+            q.execute("SELECT CASE WHEN user_low=%s THEN user_high ELSE user_low END AS friend_id FROM friendships WHERE user_low=%s OR user_high=%s",(uid,uid,uid))
+            ids=[int(x["friend_id"]) for x in q.fetchall()]+[uid]
+            q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.balance,u.total_exp,
+                         (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
+                         FROM users u WHERE u.tg_id=ANY(%s) AND NOT (u.tg_id=ANY(%s))""",(ids,list(ADMIN_IDS)))
+        else:
+            q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.balance,u.total_exp,
+                         (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
+                         FROM users u WHERE NOT (u.tg_id=ANY(%s))""",(list(ADMIN_IDS),))
+        rows=q.fetchall()
+    for p in rows: p.update(level_from_exp(p["total_exp"]))
+    key={"balance":"balance","level":"level","gifts":"gift_count"}[kind]
+    rows.sort(key=lambda p:(p[key],p["total_exp"],p["tg_id"]),reverse=True)
+    return {"rating":rows[:100],"my_position":next((i+1 for i,p in enumerate(rows) if int(p["tg_id"])==uid),None)}
+
+@app.get("/api/notifications")
+def get_notifications(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,kind,title,body,read_at,created_at FROM app_notifications WHERE tg_id=%s ORDER BY created_at DESC LIMIT 100",(uid,))
+        items=q.fetchall()
+    return {"notifications":items,"unread":sum(1 for x in items if x["read_at"] is None)}
+
+@app.post("/api/notifications/{notice_id}/read")
+def read_notification(notice_id:int,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q: q.execute("UPDATE app_notifications SET read_at=NOW() WHERE id=%s AND tg_id=%s",(notice_id,uid))
+    return {"ok":True}
+
+@app.put("/api/profile/showcase")
+def update_showcase(body:ProfileShowcaseInput,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    if len(body.featured_achievements)>3: raise HTTPException(400,"Можно закрепить не более трёх достижений")
+    with db() as c,c.cursor() as q:
+        if body.favorite_gift_id is not None:
+            q.execute("SELECT 1 FROM inventory WHERE tg_id=%s AND gift_id=%s AND status='active' LIMIT 1",(uid,body.favorite_gift_id))
+            if not q.fetchone(): raise HTTPException(400,"Любимый подарок должен быть в инвентаре")
+        q.execute("UPDATE users SET profile_bio=%s,favorite_gift_id=%s,featured_achievements=%s WHERE tg_id=%s",(body.bio,body.favorite_gift_id,body.featured_achievements,uid))
+    return {"ok":True}
+
+@app.get("/api/admin/analytics")
+def admin_analytics(period:str="7d",authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    if period not in ("today","7d","30d","all"): raise HTTPException(400,"Некорректный период")
+    interval={"today":"1 day","7d":"7 days","30d":"30 days","all":None}[period]
+    with db() as c,c.cursor() as q:
+        where="" if interval is None else "WHERE created_at >= NOW() - INTERVAL %s"
+        params=() if interval is None else (interval,)
+        q.execute("SELECT COUNT(*) AS total,COUNT(*) FILTER (WHERE created_at>=CURRENT_DATE) AS today,COUNT(*) FILTER (WHERE created_at>=NOW()-INTERVAL '7 days') AS week FROM users")
+        users=q.fetchone()
+        q.execute("SELECT COUNT(DISTINCT tg_id) AS active FROM case_history "+where,params)
+        active=q.fetchone()["active"]
+        q.execute("SELECT COUNT(*) AS total,COALESCE(SUM(amount) FILTER (WHERE amount>0),0) AS ac_in,ABS(COALESCE(SUM(amount) FILTER (WHERE amount<0),0)) AS ac_out FROM ledger "+where,params)
+        ledger=q.fetchone()
+        q.execute("SELECT COUNT(*) AS gifts FROM inventory WHERE status='active'")
+        gifts=q.fetchone()["gifts"]
+        q.execute("SELECT COUNT(*) AS opens FROM case_history "+where,params)
+        opens=q.fetchone()["opens"]
+        q.execute("SELECT COUNT(*) AS referrals FROM referrals "+where,params)
+        referrals=q.fetchone()["referrals"]
+        q.execute("SELECT COALESCE(SUM(total_exp),0) AS exp FROM users")
+        exp=q.fetchone()["exp"]
+        q.execute("SELECT u.tg_id,u.alaska_id,u.first_name,u.total_exp,u.balance FROM users u WHERE NOT (u.tg_id=ANY(%s)) ORDER BY u.total_exp DESC LIMIT 10",(list(ADMIN_IDS),))
+        top=q.fetchall()
+        for p in top: p.update(level_from_exp(p["total_exp"]))
+    return {"period":period,"users":users,"active_users":active,"opens":opens,"gifts":gifts,"referrals":referrals,"ac":ledger,"total_exp":exp,"top_levels":top}
 
