@@ -536,3 +536,16 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
  .shell>nav.app-nav .nav-primary>.nav-more{flex-basis:43px!important;min-width:43px!important}
  .shell>nav.app-nav .nav-drawer{top:64px!important;right:6px!important;width:min(260px,calc(100vw - 12px))!important;max-height:calc(100dvh - 72px)!important}
 }
+
+/* Mobile keyboard: keep native device keyboard and prevent iOS focus zoom */
+@media (max-width: 768px) {
+  input, textarea, select,
+  .support-form>input, .support-form>textarea,
+  .admin-box input, .admin-search input,
+  .promo-entry input, .case-reward-row input, .case-reward-row select,
+  .chat-message-input, .chat-composer input, .chat-composer textarea {
+    font-size: 16px !important;
+    -webkit-text-size-adjust: 100%;
+  }
+  input, textarea, select { touch-action: manipulation; }
+}
