@@ -851,6 +851,9 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users WHERE NOT (tg_id = ANY(%s)) ORDER BY balance DESC LIMIT 10",(list(ADMIN_IDS),))
         top=q.fetchall()
     level_data=level_from_exp(me.get("total_exp",0))
+    with db() as lc,lc.cursor() as lq:
+        lq.execute("SELECT label,color FROM user_labels WHERE tg_id=%s",(uid,))
+        own_label=lq.fetchone()
     return {"user":{"id":uid,"name":me["first_name"],"username":me["username"],"balance":me["balance"],
       "alaska_id":me.get("alaska_id"),"total_exp":me.get("total_exp",0),"level":level_data["level"],
       "level_exp":level_data["level_exp"],"next_level_exp":level_data["next_level_exp"],
@@ -858,7 +861,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
       "featured_achievements":me.get("featured_achievements",[]),
       "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,
       "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],
-      "referral_task_progress":referral_task_progress,"is_admin":uid in ADMIN_IDS,"is_creator":uid==CREATOR_ID and CREATOR_ID!=0,"is_moderator":bool(role_permissions),"staff_permissions":role_permissions,"staff_role":"CREATOR" if uid==CREATOR_ID and CREATOR_ID!=0 else ("ADMIN" if uid in ADMIN_IDS else ("MODERATOR" if role_permissions else None))},
+      "referral_task_progress":referral_task_progress,"is_admin":uid in ADMIN_IDS,"is_creator":uid==CREATOR_ID and CREATOR_ID!=0,"is_moderator":bool(role_permissions),"staff_permissions":role_permissions,"staff_role":"CREATOR" if uid==CREATOR_ID and CREATOR_ID!=0 else ("ADMIN" if uid in ADMIN_IDS else ("MODERATOR" if role_permissions else None)),"staff_label":(own_label or {}).get("label"),"staff_label_color":(own_label or {}).get("color")},
       "cases":cases,"tasks":tasks,"inventory":inventory,"upgrade_gifts":upgrade_gifts,"rating":top,
       "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 500 EXP","reward":500,"target":100,"unlocked":achievement_unlocked}}
 
@@ -1557,7 +1560,7 @@ def set_moderation_label(user_id:int,body:dict,authorization:Optional[str]=Heade
 @app.get("/api/moderation/users")
 def moderation_users(authorization:Optional[str]=Header(None)):
     user=current_user(authorization)
-    if not (staff_has_permission(user,"view_users") or staff_has_permission(user,"user_moderation")):
+    if not (staff_has_permission(user,"view_users") or staff_has_permission(user,"user_moderation") or staff_has_permission(user,"profile_labels")):
         raise HTTPException(403,"Недостаточно прав")
     with db() as c,c.cursor() as q:
         q.execute("""SELECT u.tg_id,u.username,u.first_name,u.balance,u.cases_opened,u.is_blocked,u.blocked_reason,
