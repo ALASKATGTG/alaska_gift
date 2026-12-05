@@ -1525,8 +1525,8 @@ def admin_remove_inventory(user_id:int, inventory_id:int, authorization:Optional
 @app.patch("/api/admin/users/{user_id}/block")
 def admin_set_user_block(user_id:int, body:AdminBlockInput, authorization:Optional[str]=Header(None)):
     u=current_user(authorization); admin=int(u["id"])
-    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
-    if user_id in ADMIN_IDS: raise HTTPException(400,"Нельзя блокировать администратора")
+    if not staff_has_permission(u,"user_moderation"): raise HTTPException(403,"Недостаточно прав")
+    if user_id in ADMIN_IDS or user_id==CREATOR_ID: raise HTTPException(400,"Нельзя блокировать администратора")
     with db() as c,c.cursor() as q:
         q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(user_id,))
         if not q.fetchone(): raise HTTPException(404,"Пользователь не найден")
