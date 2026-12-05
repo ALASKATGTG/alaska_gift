@@ -1497,7 +1497,12 @@ def update_showcase(body:ProfileShowcaseInput,authorization: Optional[str]=Heade
         if body.favorite_gift_id is not None:
             q.execute("SELECT 1 FROM inventory WHERE tg_id=%s AND gift_id=%s AND status='active' LIMIT 1",(uid,body.favorite_gift_id))
             if not q.fetchone(): raise HTTPException(400,"Любимый подарок должен быть в инвентаре")
-        q.execute("UPDATE users SET profile_bio=%s,favorite_gift_id=%s,featured_achievements=%s WHERE tg_id=%s",(body.bio,body.favorite_gift_id,body.featured_achievements,uid))
+        selected=list(dict.fromkeys(body.featured_achievements))
+        if len(selected)>3: raise HTTPException(400,"Можно закрепить не более трёх достижений")
+        if selected:
+            q.execute("SELECT COUNT(*) AS n FROM user_achievements WHERE tg_id=%s AND achievement_key=ANY(%s)",(uid,selected))
+            if int(q.fetchone()["n"])!=len(selected): raise HTTPException(400,"Можно закреплять только полученные достижения")
+        q.execute("UPDATE users SET profile_bio=%s,favorite_gift_id=%s,featured_achievements=%s WHERE tg_id=%s",(body.bio,body.favorite_gift_id,selected,uid))
     return {"ok":True}
 
 @app.get("/api/admin/analytics")
