@@ -444,3 +444,9 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
  .admin-subtabs button{min-height:36px;padding:8px 11px;font-size:10px}
  #admin-overview,#admin-events,#admin-settings,#admin-players,#admin-pass,#admin-team,#admin-content{scroll-margin-top:108px}
 }
+
+
+.staff-command-help{display:grid;gap:6px;margin:12px 0;padding:12px;border:1px solid #3c3150;border-radius:12px;background:#100c17}
+.staff-command-help b{font-size:11px;color:#e3d1f6;margin-bottom:3px}
+.staff-command-help code{display:block;width:fit-content;max-width:100%;overflow-wrap:anywhere;padding:5px 8px;border-radius:7px;background:#241a30;color:#d9b8ff;font-size:10px}
+.staff-command-help small{font-size:9px;line-height:1.5;color:#a99bb8;margin-top:3px}
