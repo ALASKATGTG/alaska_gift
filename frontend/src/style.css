@@ -222,3 +222,9 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .winter-hero h2{font-size:30px;letter-spacing:2px;color:#e5f5ff;margin:12px 0}
 .winter-hero p{max-width:320px;color:#b8d2e6;font-size:12px;line-height:1.6}
 .winter-hero span{display:inline-block;margin-top:12px;padding:8px 11px;border:1px solid #8bb9d4;border-radius:30px;color:#d8f0ff;font-size:10px;letter-spacing:1px}
+
+.analytics-rank{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:7px 0;border:1px solid #382746;border-radius:10px;background:#171020;color:#bba9cc;font-size:10px}
+.analytics-rank b{color:#e0c3ff;white-space:nowrap}
+.admin-box select[multiple],.admin-box textarea{width:100%;min-height:44px;background:#100b17;border:1px solid #3b2a4b;border-radius:10px;padding:10px;color:#f6f2ff;font:inherit;font-size:11px}
+.admin-box select[multiple]{min-height:90px}
+.admin-box textarea{resize:vertical;min-height:70px}
