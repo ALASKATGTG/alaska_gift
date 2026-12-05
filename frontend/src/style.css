@@ -549,3 +549,69 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
   }
   input, textarea, select { touch-action: manipulation; }
 }
+
+/* Android and touch-screen refinement */
+:root { color-scheme: dark; }
+html { min-height:100%; min-height:100dvh; }
+body { min-height:100%; min-height:100dvh; overscroll-behavior-y:contain; -webkit-tap-highlight-color:transparent; }
+#root { min-height:100%; min-height:100dvh; }
+button, a, [role="button"], summary { -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+button { -webkit-appearance:none; }
+img, svg { max-width:100%; }
+.shell { min-height:100vh; min-height:100dvh; }
+@media (max-width:899px) and (pointer:coarse) {
+  html, body { width:100%; overflow-x:hidden; }
+  body { background-attachment:scroll; }
+  .shell { min-height:100dvh; padding-top:calc(76px + env(safe-area-inset-top, 0px))!important; padding-bottom:calc(22px + env(safe-area-inset-bottom, 0px))!important; }
+  .shell>nav.app-nav { top:calc(5px + env(safe-area-inset-top, 0px))!important; }
+  .shell>nav.app-nav .nav-primary { overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; }
+  .shell>nav.app-nav .nav-drawer { top:calc(64px + env(safe-area-inset-top, 0px))!important; max-height:calc(100dvh - 76px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))!important; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }
+  .shell>nav.app-nav .nav-primary>button { min-height:48px!important; }
+  .shell .cards { gap:10px; }
+  .shell section { min-width:0; }
+  .case-card, .gift-card, .task, .panel, .admin-box { min-width:0; }
+  .case-card button, .task button, .admin-actions button, .inventory-actions button,
+  .result-actions button, .withdrawal-actions button, .support-form>button,
+  .quantity-modal button, .case-modal button { min-height:42px; }
+  .admin-user, .chat-blocked-row button, .chat-message-menu summary { min-height:40px; }
+  .case-modal-backdrop, .maintenance-overlay, .public-profile-overlay { align-items:flex-start; padding-top:calc(14px + env(safe-area-inset-top, 0px)); padding-bottom:calc(14px + env(safe-area-inset-bottom, 0px)); overflow-y:auto; overscroll-behavior:contain; }
+  .case-modal, .quantity-modal, .maintenance-window, .public-profile-card { max-height:calc(100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+  .admin-user-list, .nav-drawer, .chat-messages, .gift-history-list { -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+  input, textarea, select, button { font-family:inherit; }
+  input, textarea, select { max-width:100%; }
+  textarea { resize:vertical; }
+}
+@media (max-width:600px) and (pointer:coarse) {
+  .shell>header { gap:8px; }
+  .brand { min-width:0; gap:7px; }
+  .brand b { font-size:14px; letter-spacing:1px; }
+  .logo { width:34px; height:34px; flex:0 0 34px; }
+  .balance { padding:7px 9px; }
+  .balance strong { font-size:12px; }
+  .section-title { gap:8px; align-items:center; }
+  .section-title h2 { font-size:19px; }
+  .cards { grid-template-columns:minmax(0,1fr)!important; }
+  .case-card { display:grid; grid-template-columns:74px minmax(0,1fr); column-gap:11px; align-items:center; }
+  .case-card .case-art { grid-row:1 / span 2; width:74px; height:74px; margin:0; font-size:38px; }
+  .case-card .case-card-info { min-width:0; }
+  .case-card .case-bottom { grid-column:1 / -1; margin-top:10px; }
+  .case-card .case-bottom .case-card-buttons { display:flex; flex-direction:row; }
+  .case-card .case-card-buttons button { flex:1; min-width:0; }
+  .stats, .public-profile-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .admin-actions { flex-wrap:wrap; }
+  .admin-actions button { min-width:calc(50% - 5px); }
+  .promo-entry { flex-wrap:wrap; }
+  .promo-entry input, .promo-entry select, .promo-entry button { min-width:0; }
+}
+@media (max-width:380px) and (pointer:coarse) {
+  .shell { padding-left:7px!important; padding-right:7px!important; }
+  .shell>header { flex-wrap:wrap; }
+  .brand b { font-size:12px; }
+  .balance { padding:6px 7px; }
+  .balance strong { font-size:11px; }
+  .shell>nav.app-nav .nav-primary>button { min-width:40px!important; font-size:7px!important; }
+  .shell>nav.app-nav .nav-primary>.nav-more { flex-basis:40px!important; min-width:40px!important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior:auto!important; animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; }
+}
