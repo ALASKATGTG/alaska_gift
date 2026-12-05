@@ -1693,6 +1693,10 @@ def public_profile(user_id:int,authorization: Optional[str]=Header(None)):
         profile.update(level_from_exp(profile["total_exp"]))
         q.execute("SELECT achievement_key,reward,unlocked_at FROM user_achievements WHERE tg_id=%s ORDER BY unlocked_at DESC LIMIT 20",(user_id,))
         profile["achievements"]=q.fetchall()
+        q.execute("""SELECT ci.kind,ci.title,ci.icon FROM user_equipped_cosmetics ue
+                     JOIN cosmetic_items ci ON ci.id=ue.title_id OR ci.id=ue.frame_id
+                     WHERE ue.tg_id=%s""",(user_id,))
+        profile["cosmetics"]=q.fetchall()
     return {"profile":profile}
 
 @app.get("/api/achievements")
