@@ -727,6 +727,13 @@ def init_staff_roles():
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
+        q.execute("""CREATE TABLE IF NOT EXISTS user_labels(
+            tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,
+            label VARCHAR(24) NOT NULL,
+            color VARCHAR(16) NOT NULL DEFAULT '#ff6262',
+            assigned_by BIGINT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""")
 
 def staff_has_permission(user, permission):
     uid=int(user["id"])
@@ -743,7 +750,7 @@ def list_moderators(authorization:Optional[str]=Header(None)):
         q.execute("""SELECT r.tg_id,u.first_name,u.username,u.alaska_id,r.permissions,r.assigned_by,r.created_at
                      FROM staff_roles r JOIN users u ON u.tg_id=r.tg_id ORDER BY r.created_at DESC""")
         rows=q.fetchall()
-    return {"moderators":rows,"available_permissions":["chat_reports","user_moderation","view_users"]}
+    return {"moderators":rows,"available_permissions":["chat_reports","user_moderation","view_users","profile_labels"]}
 
 @app.post("/api/admin/moderators")
 def save_moderator(body:dict,authorization:Optional[str]=Header(None)):
@@ -752,7 +759,7 @@ def save_moderator(body:dict,authorization:Optional[str]=Header(None)):
     try: target=int(body.get("user_id") or 0)
     except (TypeError,ValueError): raise HTTPException(400,"Некорректный Telegram ID")
     if target<=0 or target in ADMIN_IDS or target==CREATOR_ID: raise HTTPException(400,"Нельзя назначить модератором администратора")
-    allowed={"chat_reports","user_moderation","view_users"}
+    allowed={"chat_reports","user_moderation","view_users","profile_labels"}
     permissions=body.get("permissions") or []
     if not isinstance(permissions,list) or any(p not in allowed for p in permissions): raise HTTPException(400,"Недопустимое разрешение")
     with db() as c,c.cursor() as q:
@@ -1523,14 +1530,40 @@ def admin_remove_inventory(user_id:int, inventory_id:int, authorization:Optional
         q.execute("INSERT INTO admin_inventory_actions(admin_tg_id,user_tg_id,inventory_id,gift_id,action) VALUES(%s,%s,%s,%s,'remove')",(admin,user_id,inventory_id,item["gift_id"]))
     return {"ok":True,"removed":item["name"]}
 
+@app.put("/api/moderation/users/{user_id}/label")
+def set_moderation_label(user_id:int,body:dict,authorization:Optional[str]=Header(None)):
+    actor=current_user(authorization)
+    if not staff_has_permission(actor,"profile_labels"):
+        raise HTTPException(403,"Недостаточно прав для назначения приписок")
+    if user_id in ADMIN_IDS or user_id==CREATOR_ID:
+        raise HTTPException(400,"Нельзя менять приписки создателя или администратора")
+    label=str(body.get("label") or "").strip().upper()
+    color=str(body.get("color") or "").strip().lower()
+    allowed_colors={"#ff6262","#ff9f43","#f5d547","#42d392","#43b9ff","#a879ff","#ff78bd","#b7bdc8"}
+    if not label:
+        with db() as c,c.cursor() as q: q.execute("DELETE FROM user_labels WHERE tg_id=%s",(user_id,))
+        return {"ok":True,"removed":True}
+    if len(label)>24 or not re.fullmatch(r"[A-ZА-Я0-9 _-]+",label):
+        raise HTTPException(400,"Приписка: до 24 символов, только буквы, цифры, пробел, дефис или _")
+    if color not in allowed_colors: raise HTTPException(400,"Выбери цвет из палитры")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(user_id,))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь не найден")
+        q.execute("""INSERT INTO user_labels(tg_id,label,color,assigned_by) VALUES(%s,%s,%s,%s)
+                     ON CONFLICT(tg_id) DO UPDATE SET label=EXCLUDED.label,color=EXCLUDED.color,
+                     assigned_by=EXCLUDED.assigned_by,updated_at=NOW()""",(user_id,label,color,int(actor["id"])))
+    return {"ok":True,"label":label,"color":color}
+
 @app.get("/api/moderation/users")
 def moderation_users(authorization:Optional[str]=Header(None)):
     user=current_user(authorization)
     if not (staff_has_permission(user,"view_users") or staff_has_permission(user,"user_moderation")):
         raise HTTPException(403,"Недостаточно прав")
     with db() as c,c.cursor() as q:
-        q.execute("""SELECT tg_id,username,first_name,balance,cases_opened,is_blocked,blocked_reason
-                     FROM users WHERE NOT (tg_id=ANY(%s)) ORDER BY created_at DESC LIMIT 200""",(list(ADMIN_IDS),))
+        q.execute("""SELECT u.tg_id,u.username,u.first_name,u.balance,u.cases_opened,u.is_blocked,u.blocked_reason,
+                     l.label AS staff_label,l.color AS staff_label_color
+                     FROM users u LEFT JOIN user_labels l ON l.tg_id=u.tg_id
+                     WHERE NOT (u.tg_id=ANY(%s)) ORDER BY u.created_at DESC LIMIT 200""",(list(ADMIN_IDS),))
         rows=q.fetchall()
     return {"users":rows}
 
@@ -1686,13 +1719,13 @@ def get_ratings(kind:str="balance",scope:str="global",authorization: Optional[st
         if scope=="friends":
             q.execute("SELECT CASE WHEN user_low=%s THEN user_high ELSE user_low END AS friend_id FROM friendships WHERE user_low=%s OR user_high=%s",(uid,uid,uid))
             ids=[int(x["friend_id"]) for x in q.fetchall()]+[uid]
-            q.execute("""SELECT u.tg_id,u.alaska_id,u.username,u.first_name,u.balance,u.total_exp,sr.permissions AS staff_permissions,
+            q.execute("""SELECT u.tg_id,u.alaska_id,u.username,u.first_name,u.balance,u.total_exp,sr.permissions AS staff_permissions,ul.label AS staff_label,ul.color AS staff_label_color,
                          (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
-                         FROM users u LEFT JOIN staff_roles sr ON sr.tg_id=u.tg_id WHERE u.tg_id=ANY(%s)""",(ids,))
+                         FROM users u LEFT JOIN staff_roles sr ON sr.tg_id=u.tg_id LEFT JOIN user_labels ul ON ul.tg_id=u.tg_id WHERE u.tg_id=ANY(%s)""",(ids,))
         else:
-            q.execute("""SELECT u.tg_id,u.alaska_id,u.username,u.first_name,u.balance,u.total_exp,sr.permissions AS staff_permissions,
+            q.execute("""SELECT u.tg_id,u.alaska_id,u.username,u.first_name,u.balance,u.total_exp,sr.permissions AS staff_permissions,ul.label AS staff_label,ul.color AS staff_label_color,
                          (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
-                         FROM users u LEFT JOIN staff_roles sr ON sr.tg_id=u.tg_id""",())
+                         FROM users u LEFT JOIN staff_roles sr ON sr.tg_id=u.tg_id LEFT JOIN user_labels ul ON ul.tg_id=u.tg_id""",())
         rows=q.fetchall()
     for p in rows:
         p.update(level_from_exp(p["total_exp"]))
@@ -1862,6 +1895,10 @@ def public_profile(user_id:int,authorization: Optional[str]=Header(None)):
         q.execute("SELECT permissions FROM staff_roles WHERE tg_id=%s",(user_id,))
         staff=q.fetchone(); permissions=(staff or {}).get("permissions") or []
         profile["staff_role"]="CREATOR" if user_id==CREATOR_ID and CREATOR_ID else ("ADMIN" if user_id in ADMIN_IDS else ("MODERATOR" if permissions else None))
+        q.execute("SELECT label,color FROM user_labels WHERE tg_id=%s",(user_id,))
+        user_label=q.fetchone()
+        profile["staff_label"]=(user_label or {}).get("label")
+        profile["staff_label_color"]=(user_label or {}).get("color")
         q.execute("SELECT g.name,g.emoji FROM gifts g WHERE g.id=%s",(profile["favorite_gift_id"],))
         profile["favorite_gift"]=q.fetchone()
         profile.update(level_from_exp(profile["total_exp"]))
