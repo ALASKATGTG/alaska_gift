@@ -450,3 +450,34 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .staff-command-help b{font-size:11px;color:#e3d1f6;margin-bottom:3px}
 .staff-command-help code{display:block;width:fit-content;max-width:100%;overflow-wrap:anywhere;padding:5px 8px;border-radius:7px;background:#241a30;color:#d9b8ff;font-size:10px}
 .staff-command-help small{font-size:9px;line-height:1.5;color:#a99bb8;margin-top:3px}
+
+
+/* Compact result notice: disappears automatically after five seconds */
+.shell>.result{width:min(100%,460px);margin:10px auto 14px;padding:13px 15px;border-radius:14px;box-shadow:0 12px 35px #0007}
+.result-emoji{font-size:36px;line-height:1.1}
+.result h2{font-size:15px;margin:5px 0 2px}
+.result p{font-size:10px;margin:4px 0 7px}
+.result .close{font-size:18px;right:7px;top:5px}
+.result .batch-result-list{max-height:105px;overflow:auto;gap:4px;margin:7px 0}
+.result .batch-result-list>div{padding:6px 8px;font-size:10px}
+.result .achievement-pop{padding:7px;font-size:10px;margin-top:7px}
+.result .result-actions{max-width:100%;margin-top:8px;flex-direction:row;gap:5px}
+.result .result-actions button{min-height:32px;padding:7px 8px;font-size:9px}
+.result .result-actions .secondary{margin:0;width:auto}
+.gift-history-list{display:flex;flex-direction:column;gap:7px}
+.gift-history-row{display:flex;align-items:center;gap:10px;padding:10px;background:#171020;border:1px solid #392749;border-radius:11px;min-width:0}
+.gift-history-emoji{font-size:25px;flex:0 0 32px;text-align:center}
+.gift-history-info{display:flex;flex:1;min-width:0;flex-direction:column;gap:3px}
+.gift-history-info b{font-size:11px;overflow-wrap:anywhere}
+.gift-history-info small{font-size:9px;color:#9588a2}
+.gift-history-status{font-size:9px;white-space:nowrap;padding:5px 7px;border-radius:7px;background:#292033;color:#c9b8d8}
+.gift-history-status.sold{color:#a8d7b4;background:#193126}
+.gift-history-status.completed{color:#a9d8ff;background:#172b3b}
+.gift-history-status.rejected{color:#ffabb4;background:#3a2029}
+.gift-history-status.pending{color:#f0d08d;background:#392f1c}
+@media(max-width:430px){
+ .shell>.result{padding:11px 12px}
+ .result .result-actions{flex-direction:column}
+ .gift-history-row{gap:7px;padding:8px}
+ .gift-history-status{font-size:8px;padding:4px 5px}
+}
