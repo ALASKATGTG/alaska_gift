@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+TELEGRAM_CHANNEL = os.getenv("TELEGRAM_CHANNEL", "")
 ORIGINS = [x.strip() for x in os.getenv("FRONTEND_ORIGIN", "*").split(",") if x.strip()]
 app = FastAPI(title="ALASKA GIFTS API", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=ORIGINS or ["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
@@ -89,8 +90,8 @@ def init_db():
         if q.fetchone()["n"] == 0:
             q.execute("INSERT INTO tasks(title,description,reward,kind,url) VALUES(%s,%s,%s,%s,%s)",
                       ("Ежедневный бонус","Заходи каждый день и забирай награду",50,"daily",""))
-            q.execute("INSERT INTO tasks(title,description,reward,kind,url) VALUES(%s,%s,%s,%s,%s)",
-                      ("Подписка на канал","Подпишись на наш Telegram-канал",100,"channel","https://t.me/your_channel"))
+            q.execute("INSERT INTO tasks(title,description,reward,kind,url,channel) VALUES(%s,%s,%s,%s,%s,%s)",
+                      ("Подписка на канал","Подпишись на наш Telegram-канал",100,"channel","https://t.me/your_channel",TELEGRAM_CHANNEL or None))
     print("Database initialized")
 
 @app.on_event("startup")
