@@ -1,6 +1,6 @@
 import{useEffect,useState}from'react';import{Gift,Package,ClipboardList,User,Trophy,RefreshCw,Lock,CheckCircle2,Sparkles,Shield,Search,Plus,Minus,Wallet}from'lucide-react';
 declare global{interface Window{Telegram?:any}}
-const API=(import.meta.env.VITE_API_URL||'https://alaskagift-production.up.railway.app').replace(/\\/$/,'');
+const API='https://alaskagift-production.up.railway.app';
 async function apiFetch(input:RequestInfo|URL,init?:RequestInit):Promise<Response>{let lastError:any;for(let attempt=0;attempt<3;attempt++){try{return await fetch(input,init)}catch(error:any){lastError=error;if(attempt<2)await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)))}}throw new Error('Не удалось связаться с сервером ALASKA GIFTS. Проверь интернет и попробуй ещё раз. ('+(lastError?.message||'network error')+')')}
 type Data={user:any;cases:any[];tasks:any[];inventory:any[];upgrade_gifts:any[];rating:any[];achievement?:{key:string;title:string;description:string;reward:number;target:number;unlocked:boolean}};
 export default function App(){
