@@ -229,11 +229,39 @@ async def withdrawal_callback(callback: CallbackQuery):
         await callback.answer("У тебя нет прав администратора.", show_alert=True)
         return
 
-    await callback.answer("Вывод подарков отключён. Доступна только продажа за виртуальные AC.", show_alert=True)
+    decision = parts[1]
+    endpoint = "complete" if decision == "complete" else "reject"
+    if not API_URL or not TOKEN:
+        await callback.answer("Сервер не настроен.", show_alert=True)
+        return
     try:
-        await callback.message.edit_reply_markup(reply_markup=None)
+        def process_request():
+            payload = json.dumps({"admin_id": callback.from_user.id}).encode("utf-8")
+            request = urllib.request.Request(
+                f"{API_URL}/api/bot/withdrawals/{parts[2]}/{endpoint}",
+                data=payload,
+                headers={"Content-Type": "application/json", "X-Bot-Token": TOKEN},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return json.loads(response.read().decode("utf-8"))
+        result = await asyncio.to_thread(process_request)
+        status_text = "Заявка одобрена в демо-режиме. Ничего не отправлялось." if decision == "complete" else "Демо-заявка отклонена. Подарок остался у игрока."
+        await callback.answer(status_text, show_alert=True)
+        try:
+            await callback.message.edit_text(
+                (callback.message.text or "") + "\n\n" + ("✅ ОДОБРЕНО · ДЕМО" if decision == "complete" else "❌ ОТКЛОНЕНО"),
+                reply_markup=None,
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            print("Could not update demo request message:", exc)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        await callback.answer(detail[:180] or "Не удалось обработать заявку.", show_alert=True)
     except Exception as exc:
-        print("Could not clear obsolete withdrawal buttons:", exc)
+        print("Demo withdrawal action failed:", exc)
+        await callback.answer("Не удалось связаться с сервером.", show_alert=True)
 
 
 async def main():
