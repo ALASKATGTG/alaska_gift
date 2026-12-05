@@ -1,4 +1,4 @@
-import os, json, hmac, hashlib, urllib.parse
+import os, json, hmac, hashlib, urllib.parse, re
 from dotenv import load_dotenv
 load_dotenv()
 from datetime import datetime, timezone, date
@@ -97,6 +97,23 @@ def init_db():
           reward BIGINT NOT NULL DEFAULT 0,
           unlocked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY(tg_id,achievement_key)
+        );
+        CREATE TABLE IF NOT EXISTS promo_codes(
+          id BIGSERIAL PRIMARY KEY,
+          code TEXT NOT NULL UNIQUE,
+          reward BIGINT NOT NULL CHECK(reward > 0),
+          max_uses INTEGER NOT NULL CHECK(max_uses > 0),
+          used_count INTEGER NOT NULL DEFAULT 0 CHECK(used_count >= 0),
+          active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_by BIGINT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS promo_redemptions(
+          id BIGSERIAL PRIMARY KEY,
+          promo_id BIGINT NOT NULL REFERENCES promo_codes(id),
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id),
+          redeemed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          UNIQUE(promo_id,tg_id)
         );
         """)
         # Каталог подарков ALASKA GIFTS: обновляем по названию, не меняя существующие ID.
@@ -418,6 +435,63 @@ def reject_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(No
         q.execute("""UPDATE gift_withdrawals SET status='rejected',processed_at=NOW(),processed_by=%s
           WHERE id=%s""",(admin,request_id))
     return {"ok":True,"status":"rejected"}
+
+class PromoCreate(BaseModel):
+    code:str=Field(min_length=3,max_length=32)
+    reward:int=Field(gt=0,le=1000000)
+    max_uses:int=Field(gt=0,le=1000000)
+
+class PromoRedeem(BaseModel):
+    code:str=Field(min_length=3,max_length=32)
+
+@app.post("/api/promos/redeem")
+def redeem_promo(body:PromoRedeem, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); me=ensure_user(u); uid=int(u["id"])
+    code=body.code.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9_-]{3,32}",code):
+        raise HTTPException(400,"Промокод может содержать только латинские буквы, цифры, дефис и подчёркивание")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,code,reward,max_uses,used_count,active FROM promo_codes WHERE code=%s FOR UPDATE",(code,))
+        promo=q.fetchone()
+        if not promo or not promo["active"]:
+            raise HTTPException(404,"Промокод не найден или отключён")
+        if promo["used_count"]>=promo["max_uses"]:
+            raise HTTPException(409,"Лимит использований этого промокода исчерпан")
+        q.execute("SELECT 1 FROM promo_redemptions WHERE promo_id=%s AND tg_id=%s",(promo["id"],uid))
+        if q.fetchone():
+            raise HTTPException(409,"Ты уже использовал этот промокод")
+        q.execute("UPDATE promo_codes SET used_count=used_count+1 WHERE id=%s",(promo["id"],))
+        q.execute("INSERT INTO promo_redemptions(promo_id,tg_id) VALUES(%s,%s)",(promo["id"],uid))
+        q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(promo["reward"],uid))
+        q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",
+                  (uid,promo["reward"],"Промокод "+promo["code"]))
+        q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
+        balance=q.fetchone()["balance"]
+    return {"ok":True,"reward":promo["reward"],"balance":balance,"message":f"Промокод активирован! Начислено {promo['reward']} AC"}
+
+@app.post("/api/admin/promos")
+def create_promo(body:PromoCreate, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    code=body.code.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9_-]{3,32}",code):
+        raise HTTPException(400,"Код: только латинские буквы, цифры, дефис и подчёркивание")
+    with db() as c,c.cursor() as q:
+        q.execute("""INSERT INTO promo_codes(code,reward,max_uses,created_by)
+                     VALUES(%s,%s,%s,%s) ON CONFLICT(code) DO NOTHING RETURNING id""",
+                  (code,body.reward,body.max_uses,admin))
+        created=q.fetchone()
+        if not created: raise HTTPException(409,"Такой промокод уже существует")
+    return {"ok":True,"id":created["id"],"code":code,"reward":body.reward,"max_uses":body.max_uses,"used_count":0}
+
+@app.get("/api/admin/promos")
+def list_promos(authorization:Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT id,code,reward,max_uses,used_count,active,created_at
+                     FROM promo_codes ORDER BY created_at DESC LIMIT 200""")
+        return {"promos":q.fetchall()}
 
 class BalanceChange(BaseModel):
     user_id:int
