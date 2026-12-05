@@ -1942,3 +1942,21 @@ def admin_grant_achievement(user_id:int,achievement_id:int,authorization: Option
         q.execute("UPDATE users SET total_exp=total_exp+%s WHERE tg_id=%s",(item["reward_exp"],user_id))
         add_app_notice(q,user_id,"achievement","Новое достижение",f"Получено достижение «{item['title']}» · +{item['reward_exp']} EXP.")
     return {"ok":True,"title":item["title"],"reward_exp":item["reward_exp"]}
+
+
+@app.get("/api/profile/history")
+def profile_history(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT ch.id,ch.result,ch.created_at,cs.name AS case_name,g.name AS gift_name,g.emoji
+                     FROM case_history ch LEFT JOIN cases cs ON cs.id=ch.case_id
+                     LEFT JOIN gifts g ON g.id=ch.gift_id
+                     WHERE ch.tg_id=%s ORDER BY ch.created_at DESC LIMIT 20""",(uid,))
+        cases=q.fetchall()
+        q.execute("""SELECT h.id,h.success,h.source_value,h.target_value,h.created_at,
+                     src.name AS source_name,dst.name AS target_name
+                     FROM gift_upgrade_history h
+                     JOIN gifts src ON src.id=h.source_gift_id JOIN gifts dst ON dst.id=h.target_gift_id
+                     WHERE h.tg_id=%s ORDER BY h.created_at DESC LIMIT 20""",(uid,))
+        upgrades=q.fetchall()
+    return {"cases":cases,"upgrades":upgrades}
