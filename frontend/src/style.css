@@ -195,3 +195,10 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .admin-inventory-item small{font-size:9px;color:#b8a9c5}
 .admin-inventory-item button{padding:7px 10px;font-size:9px}
 @media(max-width:420px){.admin-gift-grant{grid-template-columns:1fr}.admin-gift-grant button{min-height:38px}}
+
+
+/* Temporary upgrader shutdown notice */
+.upgrade-disabled-card{margin:18px 0;padding:28px 20px;text-align:center;border:1px solid #79529b;border-radius:18px;background:linear-gradient(145deg,#28183a,#100b17 78%)}
+.upgrade-disabled-card>div{font-size:42px;margin-bottom:10px}
+.upgrade-disabled-card h3{margin:0 0 8px;color:#f0e2ff;font-size:17px}
+.upgrade-disabled-card p{max-width:330px;margin:0 auto;color:#b8a9c5;font-size:11px;line-height:1.6}
