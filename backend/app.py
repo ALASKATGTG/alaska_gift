@@ -454,7 +454,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
           LEFT JOIN daily_task_claims dc ON dc.task_id=t.id AND dc.tg_id=%s AND dc.claim_date=CURRENT_DATE AND t.kind='daily'
           WHERE t.active=TRUE ORDER BY t.id""",(uid,uid))
         tasks=q.fetchall()
-        q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,g.collectible,i.acquired_at,i.withdrawable,
+        q.execute("""SELECT i.id,i.gift_id,g.name,g.emoji,g.rarity,g.virtual_value,g.collectible,i.acquired_at,i.withdrawable,
           EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
           FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
         inventory=q.fetchall()
