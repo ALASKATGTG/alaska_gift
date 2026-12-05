@@ -1682,8 +1682,9 @@ def clear_notifications(authorization: Optional[str]=Header(None)):
 def public_profile(user_id:int,authorization: Optional[str]=Header(None)):
     current_user(authorization)
     with db() as c,c.cursor() as q:
-        q.execute("""SELECT tg_id,alaska_id,first_name,profile_bio,favorite_gift_id,featured_achievements,balance,total_exp,
-                     (SELECT COUNT(*) FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=users.tg_id AND i.status='active' AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')) AS gift_count
+        q.execute("""SELECT tg_id,alaska_id,first_name,profile_bio,favorite_gift_id,featured_achievements,balance,total_exp,cases_opened,created_at,
+                     (SELECT COUNT(*) FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=users.tg_id AND i.status='active' AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')) AS gift_count,
+                     (SELECT COUNT(DISTINCT i.gift_id) FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=users.tg_id AND i.status='active' AND g.collectible=TRUE) AS unique_gifts
                      FROM users WHERE tg_id=%s""",(user_id,))
         profile=q.fetchone()
         if not profile: raise HTTPException(404,"Профиль не найден")
