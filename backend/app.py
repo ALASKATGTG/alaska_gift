@@ -313,6 +313,18 @@ def init_db():
           UNIQUE(promo_id,tg_id)
         );
         """)
+        cosmetics_seed = [
+          ("title","Новичок ALASKA","✦","Стартовый титул",1),
+          ("title","Исследователь","🧭","Открой 5-й уровень",5),
+          ("title","Коллекционер","💎","Открой 10-й уровень",10),
+          ("title","Легенда ALASKA","👑","Открой 25-й уровень",25),
+          ("frame","Фиолетовый контур","🟣","Стартовая рамка профиля",1),
+          ("frame","Северное сияние","🌌","Открой 10-й уровень",10),
+          ("frame","Ледяной кристалл","❄️","Открой 25-й уровень",25),
+        ]
+        for kind,title,icon,description,unlock_level in cosmetics_seed:
+            q.execute("INSERT INTO cosmetic_items(kind,title,icon,description,unlock_level) SELECT %s,%s,%s,%s,%s WHERE NOT EXISTS (SELECT 1 FROM cosmetic_items WHERE kind=%s AND title=%s)",(kind,title,icon,description,unlock_level,kind,title))
+
         # Каталог подарков ALASKA GIFTS: обновляем по названию, не меняя существующие ID.
         gift_catalog = [
           ("Мишка","🧸","common",15),
