@@ -2530,7 +2530,7 @@ def admin_grant_achievement(user_id:int,achievement_id:int,authorization: Option
 @app.get("/api/profile/history")
 def profile_history(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); uid=int(u["id"])
-    with db() as c,cursor() as q:
+    with db() as c,c.cursor() as q:
         q.execute("""SELECT ch.id,ch.result,ch.created_at,cs.name AS case_name,g.name AS gift_name,g.emoji
                      FROM case_history ch LEFT JOIN cases cs ON cs.id=ch.case_id
                      LEFT JOIN gifts g ON g.id=ch.gift_id
