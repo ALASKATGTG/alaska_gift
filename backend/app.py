@@ -16,9 +16,11 @@ ADMIN_IDS = set(CONFIG_ADMIN_IDS)
 CREATOR_ID = int(os.getenv("CREATOR_ID", "0") or 0)
 if CREATOR_ID: ADMIN_IDS.add(CREATOR_ID)
 TELEGRAM_CHANNEL = os.getenv("TELEGRAM_CHANNEL", "")
-ORIGINS = [x.strip() for x in os.getenv("FRONTEND_ORIGIN", "*").split(",") if x.strip()]
+DEFAULT_ORIGINS = ["https://alaska-gifts-frontend-production.up.railway.app"]
+ORIGINS = [x.strip() for x in os.getenv("FRONTEND_ORIGIN", "").split(",") if x.strip()]
+ORIGINS = list(dict.fromkeys(DEFAULT_ORIGINS + ORIGINS))
 app = FastAPI(title="ALASKA GIFTS API", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=ORIGINS or ["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 def notify_admins_about_withdrawal(request_id, user_id, username, first_name, gift_name):
     if not BOT_TOKEN or not ADMIN_IDS:
