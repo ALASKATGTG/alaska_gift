@@ -130,14 +130,14 @@ def init_db():
           id BIGSERIAL PRIMARY KEY, tg_id BIGINT NOT NULL REFERENCES users(tg_id),
           amount BIGINT NOT NULL, reason TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
-        CREATE OR REPLACE FUNCTION alaska_exp_from_ledger() RETURNS TRIGGER AS $
+        CREATE OR REPLACE FUNCTION alaska_exp_from_ledger() RETURNS TRIGGER AS $$
         BEGIN
           IF NEW.amount < 0 THEN
             UPDATE users SET total_exp=total_exp+ABS(NEW.amount) WHERE tg_id=NEW.tg_id;
           END IF;
           RETURN NEW;
         END;
-        $ LANGUAGE plpgsql;
+        $$ LANGUAGE plpgsql;
         DROP TRIGGER IF EXISTS ledger_spend_exp_trigger ON ledger;
         CREATE TRIGGER ledger_spend_exp_trigger AFTER INSERT ON ledger
           FOR EACH ROW EXECUTE FUNCTION alaska_exp_from_ledger();
