@@ -318,6 +318,13 @@ def init_db():
           reward_icon TEXT NOT NULL DEFAULT '🎁',
           PRIMARY KEY(season_id,level)
         );
+        CREATE TABLE IF NOT EXISTS season_pass_level_claims(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          season_id BIGINT NOT NULL REFERENCES seasonal_events(id) ON DELETE CASCADE,
+          level INTEGER NOT NULL,
+          claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY(tg_id,season_id,level)
+        );
         CREATE TABLE IF NOT EXISTS season_pass_claims(
           tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
           season_id BIGINT NOT NULL REFERENCES seasonal_events(id) ON DELETE CASCADE,
@@ -1842,8 +1849,8 @@ def get_season_pass(authorization: Optional[str]=Header(None)):
                      WHERE tg_id=%s AND created_at>=COALESCE(%s,'-infinity'::timestamptz)
                      AND (%s IS NULL OR created_at<=%s)""",(uid,season["starts_at"],season["ends_at"],season["ends_at"]))
         progress=int(q.fetchone()["n"])
-        q.execute("SELECT milestone FROM season_pass_claims WHERE tg_id=%s AND season_id=%s",(uid,season["id"]))
-        claimed={int(x["milestone"]) for x in q.fetchall()}
+        q.execute("SELECT level FROM season_pass_level_claims WHERE tg_id=%s AND season_id=%s",(uid,season["id"]))
+        claimed={int(x["level"]) for x in q.fetchall()}
         q.execute("""SELECT level,title,reward_type,reward_value,reward_name,reward_icon
                      FROM season_pass_levels WHERE season_id=%s ORDER BY level""",(season["id"],))
         levels=q.fetchall()
@@ -1866,7 +1873,7 @@ def admin_get_latest_season(authorization: Optional[str]=Header(None)):
         if not season: return {"season":None,"levels":[],"locked":False}
         q.execute("SELECT level,title,reward_type,reward_value,reward_name,reward_icon FROM season_pass_levels WHERE season_id=%s ORDER BY level",(season["id"],))
         levels=q.fetchall()
-        q.execute("SELECT COUNT(*) AS n FROM season_pass_claims WHERE season_id=%s",(season["id"],))
+        q.execute("SELECT COUNT(*) AS n FROM season_pass_level_claims WHERE season_id=%s",(season["id"],))
         locked=int(q.fetchone()["n"])>0
     return {"season":season,"levels":levels,"locked":locked}
 
@@ -1927,7 +1934,7 @@ def claim_season_pass(body:dict,authorization: Optional[str]=Header(None)):
                      FROM season_pass_levels WHERE season_id=%s AND level=%s""",(season["id"],level))
         reward=q.fetchone()
         if not reward: raise HTTPException(404,"Такого уровня в пропуске нет")
-        q.execute("INSERT INTO season_pass_claims(tg_id,season_id,milestone) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING milestone",(uid,season["id"],level))
+        q.execute("INSERT INTO season_pass_level_claims(tg_id,season_id,level) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING level",(uid,season["id"],level))
         if not q.fetchone(): raise HTTPException(409,"Эта награда уже получена")
         kind=reward["reward_type"]; value=int(reward["reward_value"] or 0)
         if kind=="ac":
