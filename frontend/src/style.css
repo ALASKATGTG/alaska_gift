@@ -415,3 +415,16 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .shell>nav.app-nav .nav-scrim{position:fixed!important;inset:0!important;z-index:501!important;background:transparent!important;cursor:default!important}
 @media(max-width:899px){.shell{width:100%!important;max-width:none!important;padding:72px 10px 24px!important}.shell>nav.app-nav{left:8px!important;right:8px!important;top:7px!important;height:48px!important;max-height:48px!important;padding:4px 5px!important}.shell>nav.app-nav .nav-primary>button{min-width:42px!important;padding:6px 8px!important;font-size:9px!important}.shell>nav.app-nav .nav-drawer{top:62px!important;right:8px!important;width:min(250px,calc(100vw - 16px))!important;max-height:calc(100dvh - 74px)!important}.shell>header{margin-bottom:16px}.shell .cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:480px){.shell{padding:68px 8px 20px!important}.shell>nav.app-nav{height:46px!important;max-height:46px!important}.shell>nav.app-nav .nav-primary>button{min-width:38px!important;padding:5px 7px!important;font-size:8px!important;gap:4px!important}.shell>nav.app-nav .nav-primary>button svg{width:15px!important;height:15px!important}.shell>nav.app-nav .nav-drawer{top:59px!important}.shell .cards{grid-template-columns:minmax(0,1fr)}}
+
+
+.staff-label-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px}
+.staff-label-user{display:flex;flex:1 1 170px;min-width:130px;flex-direction:column;gap:5px}
+.staff-label-user b{font-size:12px;color:#f2eaf8}
+.staff-label-user small{font-size:9px;color:#a89bb4}
+.staff-label-controls{display:flex;flex:2 1 300px;align-items:center;gap:6px;min-width:0}
+.staff-label-controls input{flex:1 1 100px;min-width:70px;padding:9px 10px;border:1px solid #49345d;border-radius:9px;background:#120d19;color:#f2eaf8;font:inherit;font-size:10px}
+.staff-label-controls select{flex:0 1 105px;min-width:78px;padding:9px 6px;border:1px solid #49345d;border-radius:9px;background:#120d19;color:#e8d8f8;font:inherit;font-size:9px}
+.staff-label-controls button{flex:0 0 auto;padding:9px 10px}
+.staff-label-actions{flex:0 0 auto}
+.staff-label-row .staff-badge{margin:2px 4px 2px 0}
+@media(max-width:600px){.staff-label-controls{flex:1 1 100%;width:100%;order:3}.staff-label-actions{margin-left:auto}.staff-label-controls input{flex:1 1 90px}.staff-label-controls select{flex:0 0 94px}.staff-label-controls button{font-size:9px;padding:8px}}
