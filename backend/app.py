@@ -1855,6 +1855,21 @@ def get_season_pass(authorization: Optional[str]=Header(None)):
     return {"season":season,"progress":progress,"max_level":len(levels),"levels":levels,"milestones":levels}
 
 
+
+@app.get("/api/admin/season/latest")
+def admin_get_latest_season(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,title,starts_at,ends_at,active FROM seasonal_events ORDER BY id DESC LIMIT 1")
+        season=q.fetchone()
+        if not season: return {"season":None,"levels":[],"locked":False}
+        q.execute("SELECT level,title,reward_type,reward_value,reward_name,reward_icon FROM season_pass_levels WHERE season_id=%s ORDER BY level",(season["id"],))
+        levels=q.fetchall()
+        q.execute("SELECT COUNT(*) AS n FROM season_pass_claims WHERE season_id=%s",(season["id"],))
+        locked=int(q.fetchone()["n"])>0
+    return {"season":season,"levels":levels,"locked":locked}
+
 @app.post("/api/admin/season/pass")
 def configure_season_pass(body:dict,authorization: Optional[str]=Header(None)):
     u=current_user(authorization)
@@ -1879,11 +1894,9 @@ def configure_season_pass(body:dict,authorization: Optional[str]=Header(None)):
         if kind in ("title","frame") and (not reward_name or len(reward_name)>48): raise HTTPException(400,"Укажи название оформления")
         clean.append((level,title,kind,value,reward_name,icon))
     with db() as c,c.cursor() as q:
-        q.execute("""SELECT id FROM seasonal_events WHERE active=TRUE
-                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW())
-                     ORDER BY id DESC LIMIT 1""")
+        q.execute("SELECT id FROM seasonal_events ORDER BY id DESC LIMIT 1")
         season=q.fetchone()
-        if not season: raise HTTPException(400,"Сначала создай и активируй сезон")
+        if not season: raise HTTPException(400,"Сначала создай сезон")
         sid=season["id"]
         q.execute("SELECT COUNT(*) AS n FROM season_pass_claims WHERE season_id=%s",(sid,))
         if int(q.fetchone()["n"]):
