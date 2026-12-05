@@ -13,6 +13,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 CREATOR_ID = int(os.getenv("CREATOR_ID", "0") or 0)
+if CREATOR_ID: ADMIN_IDS.add(CREATOR_ID)
 TELEGRAM_CHANNEL = os.getenv("TELEGRAM_CHANNEL", "")
 ORIGINS = [x.strip() for x in os.getenv("FRONTEND_ORIGIN", "*").split(",") if x.strip()]
 app = FastAPI(title="ALASKA GIFTS API", version="1.0.0")
