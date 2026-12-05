@@ -1377,6 +1377,8 @@ def set_alaska_id(body: AlaskaIdInput, authorization: Optional[str]=Header(None)
     with db() as c,c.cursor() as q:
         q.execute("SELECT alaska_id FROM users WHERE tg_id=%s FOR UPDATE",(uid,))
         if not q.fetchone(): raise HTTPException(404,"Профиль не найден")
+        q.execute("SELECT tg_id FROM users WHERE LOWER(alaska_id)=%s AND tg_id<>%s",(value,uid))
+        if q.fetchone(): raise HTTPException(409,"Этот ALASKA ID уже занят")
         q.execute("UPDATE users SET alaska_id=%s WHERE tg_id=%s",(value,uid))
     return {"ok":True,"alaska_id":value}
 
