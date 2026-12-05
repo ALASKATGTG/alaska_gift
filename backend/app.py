@@ -276,6 +276,7 @@ def init_db():
           title TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '✦', description TEXT NOT NULL DEFAULT '',
           unlock_level INTEGER NOT NULL DEFAULT 1, active BOOLEAN NOT NULL DEFAULT TRUE
         );
+        ALTER TABLE cosmetic_items ADD COLUMN IF NOT EXISTS price_ac INTEGER NOT NULL DEFAULT 100;
         CREATE TABLE IF NOT EXISTS user_cosmetics(
           tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
           cosmetic_id BIGINT NOT NULL REFERENCES cosmetic_items(id) ON DELETE CASCADE,
@@ -1763,6 +1764,24 @@ def get_profile_cosmetics(authorization: Optional[str]=Header(None)):
                      WHERE ue.tg_id=%s""",(uid,))
         equipped=q.fetchall()
     return {"items":items,"equipped":equipped,"level":level}
+
+
+@app.post("/api/profile/cosmetics/{item_id}/buy")
+def buy_profile_cosmetic(item_id:int,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"]); me=ensure_user(u)
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT id,kind,title,price_ac,unlock_level FROM cosmetic_items WHERE id=%s AND active=TRUE",(item_id,)); item=q.fetchone()
+        if not item: raise HTTPException(404,"Элемент оформления не найден")
+        q.execute("SELECT 1 FROM user_cosmetics WHERE tg_id=%s AND cosmetic_id=%s",(uid,item_id))
+        if q.fetchone(): raise HTTPException(409,"Этот элемент уже есть в коллекции")
+        price=max(0,int(item["price_ac"] or 0))
+        q.execute("SELECT balance FROM users WHERE tg_id=%s FOR UPDATE",(uid,)); wallet=q.fetchone()
+        if not wallet or int(wallet["balance"])<price: raise HTTPException(400,"Недостаточно AC")
+        if price>0:
+            q.execute("UPDATE users SET balance=balance-%s WHERE tg_id=%s",(price,uid))
+            q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,-price,"Покупка оформления: "+item["title"]))
+        q.execute("INSERT INTO user_cosmetics(tg_id,cosmetic_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,item_id))
+    return {"ok":True,"title":item["title"],"price_ac":price,"balance":int(wallet["balance"])-price}
 
 @app.post("/api/profile/cosmetics/equip")
 def equip_profile_cosmetic(body:dict,authorization: Optional[str]=Header(None)):
