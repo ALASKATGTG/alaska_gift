@@ -1462,11 +1462,11 @@ def get_ratings(kind:str="balance",scope:str="global",authorization: Optional[st
         if scope=="friends":
             q.execute("SELECT CASE WHEN user_low=%s THEN user_high ELSE user_low END AS friend_id FROM friendships WHERE user_low=%s OR user_high=%s",(uid,uid,uid))
             ids=[int(x["friend_id"]) for x in q.fetchall()]+[uid]
-            q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.balance,u.total_exp,
+            q.execute("""SELECT u.tg_id,u.alaska_id,u.username,u.first_name,u.balance,u.total_exp,
                          (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
                          FROM users u WHERE u.tg_id=ANY(%s) AND NOT (u.tg_id=ANY(%s))""",(ids,list(ADMIN_IDS)))
         else:
-            q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.balance,u.total_exp,
+            q.execute("""SELECT u.tg_id,u.alaska_id,u.username,u.first_name,u.balance,u.total_exp,
                          (SELECT COUNT(*) FROM inventory i WHERE i.tg_id=u.tg_id AND i.status='active') AS gift_count
                          FROM users u WHERE NOT (u.tg_id=ANY(%s))""",(list(ADMIN_IDS),))
         rows=q.fetchall()
