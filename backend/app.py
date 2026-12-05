@@ -1752,7 +1752,7 @@ def get_profile_cosmetics(authorization: Optional[str]=Header(None)):
         q.execute("""INSERT INTO user_cosmetics(tg_id,cosmetic_id)
                      SELECT %s,id FROM cosmetic_items WHERE active=TRUE AND unlock_level<=%s
                      ON CONFLICT(tg_id,cosmetic_id) DO NOTHING""",(uid,level))
-        q.execute("""SELECT ci.id,ci.kind,ci.title,ci.icon,ci.description,ci.unlock_level,
+        q.execute("""SELECT ci.id,ci.kind,ci.title,ci.icon,ci.description,ci.unlock_level,ci.price_ac,
                      (uc.tg_id IS NOT NULL) AS owned,
                      CASE WHEN ci.kind='title' THEN ue.title_id=ci.id ELSE ue.frame_id=ci.id END AS equipped
                      FROM cosmetic_items ci LEFT JOIN user_cosmetics uc ON uc.cosmetic_id=ci.id AND uc.tg_id=%s
