@@ -2,7 +2,7 @@ import os
 import asyncio
 
 from aiogram import Bot, Dispatcher
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     Message,
     WebAppInfo,
@@ -35,9 +35,10 @@ def app_keyboard() -> InlineKeyboardMarkup:
 
 
 @dp.message(CommandStart())
+@dp.message(Command("app"))
 async def start(message: Message):
-    # Убираем старую постоянную клавиатуру, если она осталась у пользователя.
-    await message.answer("Меню обновлено.", reply_markup=ReplyKeyboardRemove())
+    # Убираем устаревшие reply-кнопки и сразу показываем кнопку запуска Mini App.
+    await message.answer("Открыть ALASKA GIFTS можно кнопкой ниже.", reply_markup=ReplyKeyboardRemove())
 
     if not WEBAPP_URL:
         await message.answer("ALASKA GIFTS ещё настраивается. Попробуй позже.")
