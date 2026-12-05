@@ -50,8 +50,10 @@ def init_db():
         );
         CREATE TABLE IF NOT EXISTS inventory(
           id BIGSERIAL PRIMARY KEY, tg_id BIGINT REFERENCES users(tg_id),
-          gift_id BIGINT REFERENCES gifts(id), acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          gift_id BIGINT REFERENCES gifts(id), acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','sold','withdrawn'))
         );
+        ALTER TABLE inventory ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
         CREATE TABLE IF NOT EXISTS gift_withdrawals(
           id BIGSERIAL PRIMARY KEY,
           inventory_id BIGINT NOT NULL REFERENCES inventory(id),
@@ -167,9 +169,9 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         tasks=q.fetchall()
         q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,i.acquired_at,
           EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
-          FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
+          FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s AND i.status='active' ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
         inventory=q.fetchall()
-        q.execute("SELECT COUNT(*) AS n FROM inventory WHERE tg_id=%s",(uid,)); gift_count=q.fetchone()["n"]
+        q.execute("SELECT COUNT(*) AS n FROM inventory WHERE tg_id=%s AND status='active'",(uid,)); gift_count=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s",(uid,)); opens=q.fetchone()["n"]
         q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users ORDER BY balance DESC LIMIT 10")
         top=q.fetchall()
@@ -230,7 +232,7 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
     u=current_user(authorization); ensure_user(u); uid=int(u["id"])
     with db() as c,c.cursor() as q:
         q.execute("""SELECT i.id,g.name,g.virtual_value FROM inventory i JOIN gifts g ON g.id=i.gift_id
-          WHERE i.id=%s AND i.tg_id=%s FOR UPDATE OF i""",(inventory_id,uid))
+          WHERE i.id=%s AND i.tg_id=%s AND i.status='active' FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
         if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
         q.execute("SELECT 1 FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
@@ -238,7 +240,7 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
         amount=int(item["virtual_value"])
         q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(amount,uid))
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,amount,"Продажа подарка: "+item["name"]))
-        q.execute("DELETE FROM inventory WHERE id=%s",(inventory_id,))
+        q.execute("UPDATE inventory SET status='sold' WHERE id=%s",(inventory_id,))
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,)); balance=q.fetchone()["balance"]
     return {"ok":True,"sold_for":amount,"balance":balance}
 
@@ -279,7 +281,7 @@ def complete_gift_withdrawal(request_id:int, authorization:Optional[str]=Header(
         req=q.fetchone()
         if not req: raise HTTPException(404,"Заявка не найдена")
         if req["status"]!="pending": raise HTTPException(409,"Заявка уже обработана")
-        q.execute("DELETE FROM inventory WHERE id=%s AND tg_id=%s",(req["inventory_id"],req["tg_id"]))
+        q.execute("UPDATE inventory SET status='withdrawn' WHERE id=%s AND tg_id=%s AND status='active'",(req["inventory_id"],req["tg_id"]))
         if q.rowcount!=1: raise HTTPException(409,"Предмет уже отсутствует в инвентаре")
         q.execute("""UPDATE gift_withdrawals SET status='completed',processed_at=NOW(),processed_by=%s
           WHERE id=%s""",(admin,request_id))
