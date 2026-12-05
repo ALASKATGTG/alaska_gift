@@ -1,4 +1,4 @@
-import os, json, hmac, hashlib, urllib.parse, re
+import os, json, hmac, hashlib, urllib.parse, urllib.request, re, html
 from dotenv import load_dotenv
 load_dotenv()
 from datetime import datetime, timezone, date
@@ -16,6 +16,49 @@ TELEGRAM_CHANNEL = os.getenv("TELEGRAM_CHANNEL", "")
 ORIGINS = [x.strip() for x in os.getenv("FRONTEND_ORIGIN", "*").split(",") if x.strip()]
 app = FastAPI(title="ALASKA GIFTS API", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=ORIGINS or ["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+def notify_admins_about_withdrawal(request_id, user_id, username, first_name, gift_name):
+    if not BOT_TOKEN or not ADMIN_IDS:
+        print("Withdrawal notification skipped: BOT_TOKEN or ADMIN_IDS is missing")
+        return
+    display_name = html.escape(first_name or "Пользователь")
+    user_label = f"@{html.escape(username)}" if username else "username не указан"
+    gift_label = html.escape(gift_name or "Подарок")
+    message = (
+        "🔔 <b>Новая заявка на вывод подарка!</b>\n\n"
+        f"🎁 Подарок: <b>{gift_label}</b>\n"
+        f"👤 Пользователь: {display_name}\n"
+        f"🔗 {user_label}\n"
+        f"🆔 Telegram ID: <code>{user_id}</code>\n"
+        f"📄 Заявка №<code>{request_id}</code>\n\n"
+        "Открой ALASKA GIFTS → Админ → Заявки на вывод, чтобы обработать её."
+    )
+    keyboard = {
+        "inline_keyboard": [[
+            {"text": "👤 Открыть профиль пользователя", "url": f"tg://user?id={user_id}"}
+        ]]
+    }
+    for admin_id in ADMIN_IDS:
+        try:
+            payload = urllib.parse.urlencode({
+                "chat_id": str(admin_id),
+                "text": message,
+                "parse_mode": "HTML",
+                "reply_markup": json.dumps(keyboard, ensure_ascii=False),
+                "disable_web_page_preview": "true",
+            }).encode("utf-8")
+            request = urllib.request.Request(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+                data=payload,
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=8) as response:
+                result = json.loads(response.read().decode("utf-8"))
+                if not result.get("ok"):
+                    print(f"Withdrawal notification failed for admin {admin_id}: {result}")
+        except Exception as exc:
+            print(f"Withdrawal notification failed for admin {admin_id}: {exc}")
+
 
 def db():
     if not DATABASE_URL:
@@ -431,7 +474,8 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
 def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header(None)):
     u=current_user(authorization); ensure_user(u); uid=int(u["id"])
     with db() as c,c.cursor() as q:
-        q.execute("""SELECT i.id,i.gift_id,g.name FROM inventory i JOIN gifts g ON g.id=i.gift_id
+        q.execute("""SELECT i.id,i.gift_id,g.name,u.username,u.first_name
+          FROM inventory i JOIN gifts g ON g.id=i.gift_id JOIN users u ON u.tg_id=i.tg_id
           WHERE i.id=%s AND i.tg_id=%s AND i.status='active' FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
         if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
@@ -439,6 +483,10 @@ def request_gift_withdrawal(inventory_id:int, authorization:Optional[str]=Header
           VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id""",(inventory_id,uid,item["gift_id"]))
         created=q.fetchone()
         if not created: raise HTTPException(409,"Заявка на этот подарок уже ожидает рассмотрения")
+    # Уведомляем администраторов после успешного сохранения заявки в базе.
+    notify_admins_about_withdrawal(
+        created["id"], uid, item["username"], item["first_name"], item["name"]
+    )
     return {"ok":True,"request_id":created["id"],"status":"pending","message":"Заявка отправлена администратору"}
 
 @app.get("/api/admin/withdrawals")
