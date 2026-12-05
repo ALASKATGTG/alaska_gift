@@ -177,7 +177,6 @@ def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
         if not task: raise HTTPException(404,"Задание не найдено")
         if task["kind"]=="channel":
             if not task["channel"]: raise HTTPException(400,"Канал ещё не настроен администратором")
-            import requests
             try:
                 import urllib.request
                 url=f"https://api.telegram.org/bot{BOT_TOKEN}/getChatMember?chat_id={urllib.parse.quote(task['channel'])}&user_id={uid}"
@@ -195,7 +194,7 @@ def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
 
 class BalanceChange(BaseModel):
     user_id:int
-    amount:int=Field(gt=0,le=1000000)
+    amount:int=Field(ne=0,ge=-1000000,le=1000000)
     reason:str=Field(default="Начисление администратора",max_length=120)
 
 @app.post("/api/admin/balance")
