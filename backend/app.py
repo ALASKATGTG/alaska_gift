@@ -2694,7 +2694,11 @@ def chat_bootstrap(authorization:Optional[str]=Header(None)):
           FROM chat_members mine JOIN chat_conversations c ON c.id=mine.conversation_id JOIN chat_members other ON other.conversation_id=c.id AND other.tg_id<>%s JOIN users u ON u.tg_id=other.tg_id
           WHERE mine.tg_id=%s ORDER BY c.last_message_at DESC""",(uid,uid)); conversations=q.fetchall()
         for row in conversations: row["display_name"]=row.get("first_name") or row.get("alaska_id") or "Игрок"
-    return {"privacy":privacy,"incoming":incoming,"outgoing":outgoing,"conversations":conversations}
+        q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.username,b.created_at
+                     FROM chat_blocks b JOIN users u ON u.tg_id=b.blocked_id
+                     WHERE b.blocker_id=%s ORDER BY b.created_at DESC""",(uid,))
+        blocked_by_me=q.fetchall()
+    return {"privacy":privacy,"incoming":incoming,"outgoing":outgoing,"conversations":conversations,"blocked_by_me":blocked_by_me}
 
 @app.post("/api/chat/requests")
 def chat_send_request(body:dict,authorization:Optional[str]=Header(None)):
@@ -2786,6 +2790,14 @@ def chat_block_user(conversation_id:int,authorization:Optional[str]=Header(None)
         q.execute("SELECT tg_id FROM chat_members WHERE conversation_id=%s AND tg_id<>%s",(conversation_id,uid)); peer=q.fetchone()
         if not peer: raise HTTPException(404,"Собеседник не найден")
         q.execute("INSERT INTO chat_blocks(blocker_id,blocked_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,peer["tg_id"]))
+    return {"ok":True}
+
+@app.delete("/api/chat/blocks/{blocked_id}")
+def chat_unblock_user(blocked_id:int,authorization:Optional[str]=Header(None)):
+    u=chat_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("DELETE FROM chat_blocks WHERE blocker_id=%s AND blocked_id=%s RETURNING blocked_id",(uid,blocked_id))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь не найден в списке блокировок")
     return {"ok":True}
 
 @app.delete("/api/chat/messages/{message_id}")
