@@ -25,18 +25,18 @@ def notify_admins_about_withdrawal(request_id, user_id, username, first_name, gi
     user_label = f"@{html.escape(username)}" if username else "username не указан"
     gift_label = html.escape(gift_name or "Подарок")
     message = (
-        "🔔 <b>Новая заявка на виртуальную операцию с подарком!</b>\n\n"
+        "🔔 <b>Новая заявка на вывод Telegram-подарка!</b>\n\n"
         f"🎁 Подарок: <b>{gift_label}</b>\n"
         f"👤 Пользователь: {display_name}\n"
         f"🔗 {user_label}\n"
         f"🆔 Telegram ID: <code>{user_id}</code>\n"
         f"📄 Заявка №<code>{request_id}</code>\n\n"
-        "Это виртуальная заявка внутри ALASKA GIFTS; реальная передача Telegram-подарка не выполняется."
+        "После ручной отправки подарка администратор подтверждает выполнение заявки."
     )
     keyboard = {
         "inline_keyboard": [
             [
-                {"text": "✅ Принять заявку", "callback_data": f"wd:complete:{request_id}"},
+                {"text": "✅ Подарок отправлен", "callback_data": f"wd:complete:{request_id}"},
                 {"text": "❌ Отклонить", "callback_data": f"wd:reject:{request_id}"}
             ],
             [{"text": "👤 Открыть профиль пользователя", "url": f"tg://user?id={user_id}"}]
@@ -732,7 +732,7 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
                     "ALASKA PREMIUM · 12 месяцев",
                 )
                 inventory_id = None
-                can_withdraw = False if is_premium_prize else case.get("category") != "custom_virtual"
+                can_withdraw = not is_premium_prize
                 if is_premium_prize:
                     # ALASKA PREMIUM is shown only in the opening-result popup.
                     # It is deliberately not inserted into the user's inventory.
