@@ -214,3 +214,11 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .inventory-select{display:flex;align-items:center;justify-content:center;gap:7px;margin:7px 0;color:#d9c1ef;font-size:10px;cursor:pointer}
 .inventory-select input{width:16px;height:16px;accent-color:#a65aff}
 @media(max-width:390px){.inventory-bulk-bar{align-items:stretch;flex-direction:column}.inventory-bulk-bar button{width:100%}}
+
+.level-chip{display:inline-flex;align-items:center;padding:6px 9px;border:1px solid #8061a3;border-radius:9px;background:linear-gradient(120deg,#302040,#171020);color:#dec5ff;font-size:9px;font-weight:800;letter-spacing:.7px;white-space:nowrap}
+.winter-hero{position:relative;overflow:hidden;padding:32px 22px;border:1px solid #54718c;border-radius:22px;background:radial-gradient(ellipse at 80% 10%,#a7d6ef55,transparent 38%),linear-gradient(145deg,#172b43,#0d1424 70%,#1d3450);text-align:left}
+.winter-hero:after{content:'❄  ❄   ❄';position:absolute;right:12px;top:15px;color:#d9efff88;font-size:28px;letter-spacing:10px}
+.winter-hero small{color:#b5d8ee;letter-spacing:2px;font-size:9px}
+.winter-hero h2{font-size:30px;letter-spacing:2px;color:#e5f5ff;margin:12px 0}
+.winter-hero p{max-width:320px;color:#b8d2e6;font-size:12px;line-height:1.6}
+.winter-hero span{display:inline-block;margin-top:12px;padding:8px 11px;border:1px solid #8bb9d4;border-radius:30px;color:#d8f0ff;font-size:10px;letter-spacing:1px}
