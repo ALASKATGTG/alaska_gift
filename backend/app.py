@@ -870,6 +870,7 @@ def open_case(case_id:int, quantity:int=1, authorization: Optional[str]=Header(N
                     q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,%s) RETURNING id",
                               (uid,gift["id"],can_withdraw))
                     inventory_id=q.fetchone()["id"]
+                    update_mission_progress(q,uid,"gifts_collected",1)
                 q.execute("INSERT INTO case_history(tg_id,case_id,gift_id,result) VALUES(%s,%s,%s,'gift')",
                           (uid,case_id,gift["id"]))
                 result_item = {**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},
