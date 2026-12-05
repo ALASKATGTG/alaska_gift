@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+CREATOR_ID = int(os.getenv("CREATOR_ID", "0") or 0)
 TELEGRAM_CHANNEL = os.getenv("TELEGRAM_CHANNEL", "")
 ORIGINS = [x.strip() for x in os.getenv("FRONTEND_ORIGIN", "*").split(",") if x.strip()]
 app = FastAPI(title="ALASKA GIFTS API", version="1.0.0")
@@ -714,9 +715,71 @@ def stop_maintenance(authorization: Optional[str]=Header(None)):
         q.execute("UPDATE app_settings SET value='' WHERE key='maintenance_until'")
     return {"ok":True,"active":False,"until":None}
 
+@app.on_event("startup")
+def init_staff_roles():
+    if not DATABASE_URL: return
+    with db() as c, c.cursor() as q:
+        q.execute("""CREATE TABLE IF NOT EXISTS staff_roles(
+            tg_id BIGINT PRIMARY KEY REFERENCES users(tg_id) ON DELETE CASCADE,
+            permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+            assigned_by BIGINT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""")
+
+def staff_has_permission(user, permission):
+    uid=int(user["id"])
+    if uid in ADMIN_IDS: return True
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT permissions FROM staff_roles WHERE tg_id=%s",(uid,)); row=q.fetchone()
+    return bool(row and permission in (row.get("permissions") or []))
+
+@app.get("/api/admin/moderators")
+def list_moderators(authorization:Optional[str]=Header(None)):
+    user=current_user(authorization)
+    if int(user["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT r.tg_id,u.first_name,u.username,u.alaska_id,r.permissions,r.assigned_by,r.created_at
+                     FROM staff_roles r JOIN users u ON u.tg_id=r.tg_id ORDER BY r.created_at DESC""")
+        rows=q.fetchall()
+    return {"moderators":rows,"available_permissions":["chat_reports","user_moderation","view_users"]}
+
+@app.post("/api/admin/moderators")
+def save_moderator(body:dict,authorization:Optional[str]=Header(None)):
+    user=current_user(authorization); admin=int(user["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    try: target=int(body.get("user_id") or 0)
+    except (TypeError,ValueError): raise HTTPException(400,"Некорректный Telegram ID")
+    if target<=0 or target in ADMIN_IDS or target==CREATOR_ID: raise HTTPException(400,"Нельзя назначить модератором администратора")
+    allowed={"chat_reports","user_moderation","view_users"}
+    permissions=body.get("permissions") or []
+    if not isinstance(permissions,list) or any(p not in allowed for p in permissions): raise HTTPException(400,"Недопустимое разрешение")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(target,))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь не найден")
+        if not permissions:
+            q.execute("DELETE FROM staff_roles WHERE tg_id=%s",(target,))
+            return {"ok":True,"removed":True}
+        q.execute("""INSERT INTO staff_roles(tg_id,permissions,assigned_by) VALUES(%s,%s::jsonb,%s)
+                     ON CONFLICT(tg_id) DO UPDATE SET permissions=EXCLUDED.permissions,assigned_by=EXCLUDED.assigned_by,updated_at=NOW()""",
+                  (target,json.dumps(permissions),admin))
+    return {"ok":True,"user_id":target,"permissions":permissions}
+
+@app.delete("/api/admin/moderators/{user_id}")
+def remove_moderator(user_id:int,authorization:Optional[str]=Header(None)):
+    user=current_user(authorization)
+    if int(user["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q: q.execute("DELETE FROM staff_roles WHERE tg_id=%s",(user_id,))
+    return {"ok":True}
+
 @app.get("/api/bootstrap")
 def bootstrap(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); me=ensure_user(u); uid=int(u["id"])
+    role_permissions=[]
+    if uid not in ADMIN_IDS:
+        with db() as rc,rc.cursor() as rq:
+            rq.execute("SELECT permissions FROM staff_roles WHERE tg_id=%s",(uid,)); role_row=rq.fetchone()
+            role_permissions=(role_row or {}).get("permissions") or []
     with db() as c, c.cursor() as q:
         q.execute("SELECT id,name,description,price,emoji,category FROM cases WHERE active=TRUE ORDER BY category,price")
         cases=q.fetchall()
@@ -787,7 +850,7 @@ def bootstrap(authorization: Optional[str]=Header(None)):
       "featured_achievements":me.get("featured_achievements",[]),
       "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,
       "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],
-      "referral_task_progress":referral_task_progress,"is_admin":uid in ADMIN_IDS},
+      "referral_task_progress":referral_task_progress,"is_admin":uid in ADMIN_IDS,"is_creator":uid==CREATOR_ID and CREATOR_ID!=0,"is_moderator":bool(role_permissions),"staff_permissions":role_permissions,"staff_role":"CREATOR" if uid==CREATOR_ID and CREATOR_ID!=0 else ("ADMIN" if uid in ADMIN_IDS else ("MODERATOR" if role_permissions else None))},
       "cases":cases,"tasks":tasks,"inventory":inventory,"upgrade_gifts":upgrade_gifts,"rating":top,
       "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 500 EXP","reward":500,"target":100,"unlocked":achievement_unlocked}}
 
@@ -1383,7 +1446,7 @@ class BalanceChange(BaseModel):
 @app.post("/api/admin/balance")
 def admin_balance(body:BalanceChange, authorization:Optional[str]=Header(None)):
     u=current_user(authorization); admin=int(u["id"])
-    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    if not CREATOR_ID or admin != CREATOR_ID: raise HTTPException(403,"Только создатель может изменять баланс")
     with db() as c,c.cursor() as q:
         q.execute("SELECT balance FROM users WHERE tg_id=%s FOR UPDATE",(body.user_id,)); row=q.fetchone()
         if not row: raise HTTPException(404,"Пользователь не найден")
@@ -2531,7 +2594,7 @@ def chat_report_message(message_id:int,body:dict,authorization:Optional[str]=Hea
 @app.get("/api/admin/chat/reports")
 def admin_chat_reports(status:str="open",authorization:Optional[str]=Header(None)):
     u=chat_user(authorization)
-    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    if not staff_has_permission(u,"chat_reports"): raise HTTPException(403,"Недостаточно прав")
     if status not in ("open","reviewed","dismissed","all"): raise HTTPException(400,"Некорректный статус")
     with db() as c,c.cursor() as q:
         q.execute("""SELECT r.id,r.reason,r.details,r.status,r.created_at,m.id AS message_id,m.body AS message_body,m.sender_id,su.alaska_id AS sender_alaska_id,su.first_name AS sender_name,ru.alaska_id AS reporter_alaska_id,ru.first_name AS reporter_name FROM chat_reports r JOIN chat_messages m ON m.id=r.message_id JOIN users su ON su.tg_id=m.sender_id JOIN users ru ON ru.tg_id=r.reporter_id WHERE (%s='all' OR r.status=%s) ORDER BY r.created_at DESC LIMIT 200""",(status,status)); rows=q.fetchall()
@@ -2540,7 +2603,7 @@ def admin_chat_reports(status:str="open",authorization:Optional[str]=Header(None
 @app.post("/api/admin/chat/reports/{report_id}/review")
 def admin_review_chat_report(report_id:int,body:dict,authorization:Optional[str]=Header(None)):
     u=chat_user(authorization); admin=int(u["id"])
-    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    if not staff_has_permission(u,"chat_reports"): raise HTTPException(403,"Недостаточно прав")
     action=str(body.get("action") or "")
     if action not in ("reviewed","dismissed","mute_1h","mute_24h","mute_7d"): raise HTTPException(400,"Некорректное действие")
     with db() as c,c.cursor() as q:
