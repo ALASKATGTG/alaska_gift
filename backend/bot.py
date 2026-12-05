@@ -224,11 +224,11 @@ async def del_moderator_command(message: Message):
 @dp.message(Command("staffhelp"))
 async def staff_help_command(message: Message):
     await message.answer(
-        "🛡 <b>Команды команды ALASKA</b>\\n\\n"
-        "/setadmin ID — назначить администратора (только создатель)\\n"
-        "/deladmin ID — снять администратора (только создатель)\\n"
-        "/setmoderator ID — назначить модератора\\n"
-        "/setmoderator ID chat_reports,user_moderation,view_users,profile_labels — выбрать права\\n"
+        "🛡 <b>Команды команды ALASKA</b>\n\n"
+        "/setadmin ID — назначить администратора (только создатель)\n"
+        "/deladmin ID — снять администратора (только создатель)\n"
+        "/setmoderator ID — назначить модератора\n"
+        "/setmoderator ID chat_reports,user_moderation,view_users,profile_labels — выбрать права\n"
         "/delmoderator ID — снять модератора",
         parse_mode="HTML",
     )
