@@ -1,4 +1,6 @@
 import os, json, hmac, hashlib, urllib.parse
+from dotenv import load_dotenv
+load_dotenv()
 from datetime import datetime, timezone, date
 from typing import Optional
 import psycopg2
@@ -17,7 +19,7 @@ app.add_middleware(CORSMiddleware, allow_origins=ORIGINS or ["*"], allow_credent
 def db():
     if not DATABASE_URL:
         raise HTTPException(503, "DATABASE_URL is not configured")
-    return psycopg2.connect(DATABASE_URL.replace("postgres://", "postgresql://", 1), cursor_factory=RealDictCursor, sslmode="require" if "railway" in DATABASE_URL else "prefer")
+    return psycopg2.connect(DATABASE_URL.replace("postgres://", "postgresql://", 1), cursor_factory=RealDictCursor, sslmode="prefer")
 
 def init_db():
     with db() as c, c.cursor() as q:
@@ -57,6 +59,11 @@ def init_db():
         CREATE TABLE IF NOT EXISTS task_claims(
           tg_id BIGINT REFERENCES users(tg_id), task_id BIGINT REFERENCES tasks(id),
           claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(tg_id,task_id)
+        );
+        CREATE TABLE IF NOT EXISTS daily_task_claims(
+          tg_id BIGINT REFERENCES users(tg_id), task_id BIGINT REFERENCES tasks(id),
+          claim_date DATE NOT NULL DEFAULT CURRENT_DATE, claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY(tg_id,task_id,claim_date)
         );
         CREATE TABLE IF NOT EXISTS case_history(
           id BIGSERIAL PRIMARY KEY, tg_id BIGINT REFERENCES users(tg_id),
@@ -134,8 +141,10 @@ def bootstrap(authorization: Optional[str]=Header(None)):
     with db() as c, c.cursor() as q:
         q.execute("SELECT id,name,description,price,emoji FROM cases WHERE active=TRUE ORDER BY price")
         cases=q.fetchall()
-        q.execute("""SELECT t.*, (tc.tg_id IS NOT NULL) AS claimed FROM tasks t
-          LEFT JOIN task_claims tc ON tc.task_id=t.id AND tc.tg_id=%s WHERE t.active=TRUE ORDER BY t.id""",(uid,))
+        q.execute("""SELECT t.*, (tc.tg_id IS NOT NULL OR dc.tg_id IS NOT NULL) AS claimed FROM tasks t
+          LEFT JOIN task_claims tc ON tc.task_id=t.id AND tc.tg_id=%s AND t.kind<>'daily'
+          LEFT JOIN daily_task_claims dc ON dc.task_id=t.id AND dc.tg_id=%s AND dc.claim_date=CURRENT_DATE AND t.kind='daily'
+          WHERE t.active=TRUE ORDER BY t.id""",(uid,uid))
         tasks=q.fetchall()
         q.execute("""SELECT i.id,g.name,g.emoji,g.rarity,g.virtual_value,i.acquired_at
           FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=%s ORDER BY i.acquired_at DESC LIMIT 100""",(uid,))
@@ -185,8 +194,11 @@ def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
                     raise HTTPException(400,"Сначала подпишись на канал")
             except HTTPException: raise
             except Exception: raise HTTPException(400,"Не удалось проверить подписку. Попробуй позже")
-        q.execute("INSERT INTO task_claims(tg_id,task_id) VALUES(%s,%s) ON CONFLICT DO NOTHING RETURNING task_id",(uid,task_id))
-        if not q.fetchone(): raise HTTPException(409,"Задание уже получено")
+        if task["kind"]=="daily":
+            q.execute("INSERT INTO daily_task_claims(tg_id,task_id) VALUES(%s,%s) ON CONFLICT DO NOTHING RETURNING task_id",(uid,task_id))
+        else:
+            q.execute("INSERT INTO task_claims(tg_id,task_id) VALUES(%s,%s) ON CONFLICT DO NOTHING RETURNING task_id",(uid,task_id))
+        if not q.fetchone(): raise HTTPException(409,"Задание уже получено сегодня" if task["kind"]=="daily" else "Задание уже получено")
         q.execute("UPDATE users SET balance=balance+%s WHERE tg_id=%s",(task["reward"],uid))
         q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,%s,%s)",(uid,task["reward"],"Задание: "+task["title"]))
         q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,)); balance=q.fetchone()["balance"]
