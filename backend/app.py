@@ -618,7 +618,12 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         achievement_unlocked=q.fetchone()["unlocked"]
         q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users WHERE NOT (tg_id = ANY(%s)) ORDER BY balance DESC LIMIT 10",(list(ADMIN_IDS),))
         top=q.fetchall()
+    level_data=level_from_exp(me.get("total_exp",0))
     return {"user":{"id":uid,"name":me["first_name"],"username":me["username"],"balance":me["balance"],
+      "alaska_id":me.get("alaska_id"),"total_exp":me.get("total_exp",0),"level":level_data["level"],
+      "level_exp":level_data["level_exp"],"next_level_exp":level_data["next_level_exp"],
+      "profile_bio":me.get("profile_bio",""),"favorite_gift_id":me.get("favorite_gift_id"),
+      "featured_achievements":me.get("featured_achievements",[]),
       "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,
       "referrals_count":referral_stats["n"],"referral_earned":referral_stats["earned"],
       "referral_task_progress":referral_task_progress,"is_admin":uid in ADMIN_IDS},
