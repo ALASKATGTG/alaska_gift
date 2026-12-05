@@ -506,3 +506,11 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .shell>nav.app-nav .nav-scrim{position:fixed!important;inset:0!important;z-index:501!important;background:#05030a66!important;cursor:default!important}
 @media(max-width:899px){.shell{width:100%!important;max-width:none!important;padding:14px 82px 24px 9px!important}.shell>nav.app-nav{right:7px!important;width:62px!important;padding:6px!important}.shell>nav.app-nav .nav-primary>button{min-height:43px!important;font-size:7px!important}.shell>nav.app-nav .nav-drawer{right:76px!important;width:min(210px,calc(100vw - 90px))!important}.shell>header{margin-bottom:16px}.shell .cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:480px){.shell{padding:10px 76px 20px 8px!important}.shell>nav.app-nav{right:5px!important;width:58px!important;padding:5px!important}.shell>nav.app-nav .nav-primary>button{min-height:40px!important;font-size:7px!important;padding:5px 2px!important}.shell>nav.app-nav .nav-primary>button svg{width:16px!important;height:16px!important}.shell>nav.app-nav .nav-drawer{right:68px!important;width:min(196px,calc(100vw - 78px))!important}.shell .cards{grid-template-columns:minmax(0,1fr)}}
+
+/* Clickable ALASKA CHAT player names */
+.messenger-top .messenger-person.messenger-profile-link{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:4px;min-width:0;padding:4px 8px;border:1px solid transparent;border-radius:10px;background:transparent;color:inherit;text-align:left;cursor:pointer}
+.messenger-top .messenger-person.messenger-profile-link:hover{background:#ffffff0a;border-color:#604078}
+.messenger-top .messenger-person.messenger-profile-link b{color:#ead5ff;text-decoration:underline;text-decoration-color:#8c65ad;text-underline-offset:3px}
+.messenger-top .messenger-person.messenger-profile-link small{color:#a99ab8;font-size:9px}
+.chat-bubble-author .chat-author-profile{padding:0;border:0;background:transparent;color:#d9b8ff;font:inherit;font-weight:800;font-size:inherit;cursor:pointer;text-decoration:underline;text-decoration-color:#775493;text-underline-offset:3px}
+.chat-bubble-author .chat-author-profile:hover{color:#fff}
