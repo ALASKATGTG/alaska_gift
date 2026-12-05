@@ -91,6 +91,13 @@ def init_db():
           case_id BIGINT REFERENCES cases(id), gift_id BIGINT REFERENCES gifts(id),
           result TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        CREATE TABLE IF NOT EXISTS user_achievements(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id),
+          achievement_key TEXT NOT NULL,
+          reward BIGINT NOT NULL DEFAULT 0,
+          unlocked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY(tg_id,achievement_key)
+        );
         """)
         # Каталог подарков ALASKA GIFTS: обновляем по названию, не меняя существующие ID.
         gift_catalog = [
@@ -247,11 +254,14 @@ def bootstrap(authorization: Optional[str]=Header(None)):
         inventory=q.fetchall()
         q.execute("SELECT COUNT(*) AS n FROM inventory WHERE tg_id=%s AND status='active'",(uid,)); gift_count=q.fetchone()["n"]
         q.execute("SELECT COUNT(*) AS n FROM case_history WHERE tg_id=%s",(uid,)); opens=q.fetchone()["n"]
+        q.execute("SELECT EXISTS(SELECT 1 FROM user_achievements WHERE tg_id=%s AND achievement_key='100_cases') AS unlocked",(uid,))
+        achievement_unlocked=q.fetchone()["unlocked"]
         q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users ORDER BY balance DESC LIMIT 10")
         top=q.fetchall()
     return {"user":{"id":uid,"name":me["first_name"],"username":me["username"],"balance":me["balance"],
       "best_gift_value":me["best_gift_value"],"cases_opened":opens,"gift_count":gift_count,"is_admin":uid in ADMIN_IDS},
-      "cases":cases,"tasks":tasks,"inventory":inventory,"rating":top}
+      "cases":cases,"tasks":tasks,"inventory":inventory,"rating":top,
+      "achievement":{"key":"100_cases","title":"Марафон кейсов","description":"Открой 100 кейсов и получи 50 AC","reward":50,"target":100,"unlocked":achievement_unlocked}}
 
 @app.post("/api/cases/{case_id}/open")
 def open_case(case_id:int, authorization: Optional[str]=Header(None)):
@@ -293,7 +303,22 @@ def open_case(case_id:int, authorization: Optional[str]=Header(None)):
             new_balance=q.fetchone()["balance"]
             result={**{k:gift[k] for k in ("id","name","emoji","rarity","virtual_value")},
                     "inventory_id":inventory_id,"balance":new_balance,"type":"gift"}
-    return {"ok":True,"gift":result,"balance":new_balance}
+        # Разовая награда за 100 открытий: начисляется автоматически и защищена уникальным ключом.
+        q.execute("SELECT cases_opened FROM users WHERE tg_id=%s",(uid,))
+        total_opens=q.fetchone()["cases_opened"]
+        achievement=None
+        if total_opens >= 100:
+            q.execute("""INSERT INTO user_achievements(tg_id,achievement_key,reward)
+                         VALUES(%s,'100_cases',50) ON CONFLICT DO NOTHING RETURNING achievement_key""",(uid,))
+            if q.fetchone():
+                q.execute("UPDATE users SET balance=balance+50 WHERE tg_id=%s",(uid,))
+                q.execute("INSERT INTO ledger(tg_id,amount,reason) VALUES(%s,50,%s)",
+                          (uid,"Достижение: открыто 100 кейсов"))
+                q.execute("SELECT balance FROM users WHERE tg_id=%s",(uid,))
+                new_balance=q.fetchone()["balance"]
+                result["balance"]=new_balance
+                achievement={"key":"100_cases","title":"Марафон кейсов","reward":50}
+    return {"ok":True,"gift":result,"balance":new_balance,"achievement":achievement}
 
 @app.post("/api/tasks/{task_id}/claim")
 def claim_task(task_id:int, authorization: Optional[str]=Header(None)):
