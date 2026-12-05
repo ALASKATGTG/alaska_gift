@@ -526,7 +526,7 @@ def sell_inventory_gift(inventory_id:int, authorization:Optional[str]=Header(Non
         q.execute("""SELECT i.id,g.name,g.virtual_value FROM inventory i JOIN gifts g ON g.id=i.gift_id
           WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND i.withdrawable=TRUE FOR UPDATE OF i""",(inventory_id,uid))
         item=q.fetchone()
-        if not item: raise HTTPException(404,"Подарок не найден в инвентаре")
+        if not item: raise HTTPException(404,"Этот виртуальный предмет нельзя вывести")
         q.execute("SELECT 1 FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
         if q.fetchone(): raise HTTPException(409,"Подарок заблокирован: заявка на вывод рассматривается")
         amount=int(item["virtual_value"])
