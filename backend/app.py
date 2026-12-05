@@ -535,7 +535,7 @@ def current_user(authorization: Optional[str]):
 def ensure_user(u):
     uid=int(u["id"])
     with db() as c, c.cursor() as q:
-        q.execute("""INSERT INTO users(tg_id,username,first_name) VALUES(%s,%s,%s)
+        q.execute("""INSERT INTO users(tg_id,username,first_name,last_seen_at) VALUES(%s,%s,%s,NOW())
           ON CONFLICT(tg_id) DO UPDATE SET username=EXCLUDED.username,first_name=EXCLUDED.first_name,last_seen_at=NOW()""",
           (uid,u.get("username"),u.get("first_name","")))
         q.execute("SELECT * FROM users WHERE tg_id=%s",(uid,))
