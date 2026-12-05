@@ -223,9 +223,13 @@ async def withdrawal_callback(callback: CallbackQuery):
     if len(parts) != 3 or parts[0] != "wd" or parts[1] not in ("complete", "reject") or not parts[2].isdigit():
         return
 
-    if not callback.from_user or str(callback.from_user.id) not in {
+    configured_admins = {
         value.strip() for value in os.getenv("ADMIN_IDS", "").split(",") if value.strip()
-    }:
+    }
+    creator_id = os.getenv("CREATOR_ID", "").strip()
+    if creator_id:
+        configured_admins.add(creator_id)
+    if not callback.from_user or str(callback.from_user.id) not in configured_admins:
         await callback.answer("У тебя нет прав администратора.", show_alert=True)
         return
 
