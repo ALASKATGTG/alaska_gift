@@ -109,6 +109,7 @@ def init_db():
           blocked_at TIMESTAMPTZ,
           blocked_by BIGINT
         );
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_reason TEXT NOT NULL DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ;
@@ -535,7 +536,7 @@ def ensure_user(u):
     uid=int(u["id"])
     with db() as c, c.cursor() as q:
         q.execute("""INSERT INTO users(tg_id,username,first_name) VALUES(%s,%s,%s)
-          ON CONFLICT(tg_id) DO UPDATE SET username=EXCLUDED.username,first_name=EXCLUDED.first_name""",
+          ON CONFLICT(tg_id) DO UPDATE SET username=EXCLUDED.username,first_name=EXCLUDED.first_name,last_seen_at=NOW()""",
           (uid,u.get("username"),u.get("first_name","")))
         q.execute("SELECT * FROM users WHERE tg_id=%s",(uid,))
         return q.fetchone()
@@ -1470,7 +1471,8 @@ def send_friend_request(body: FriendRequestInput, authorization: Optional[str]=H
 def get_friends(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); uid=int(u["id"])
     with db() as c,c.cursor() as q:
-        q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.total_exp,u.balance,
+        q.execute("""SELECT u.tg_id,u.alaska_id,u.first_name,u.total_exp,u.balance,u.last_seen_at,
+                     (u.last_seen_at>=NOW()-INTERVAL '5 minutes') AS is_online,
                      (SELECT COUNT(*) FROM inventory i JOIN gifts g ON g.id=i.gift_id WHERE i.tg_id=u.tg_id AND i.status='active' AND g.name NOT IN ('ALASKA PREMIUM · 3 месяца','ALASKA PREMIUM · 6 месяцев','ALASKA PREMIUM · 12 месяцев')) AS gift_count
                      FROM friendships f JOIN users u ON u.tg_id=CASE WHEN f.user_low=%s THEN f.user_high ELSE f.user_low END
                      WHERE f.user_low=%s OR f.user_high=%s ORDER BY u.alaska_id""",(uid,uid,uid))
