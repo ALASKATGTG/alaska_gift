@@ -13,6 +13,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     MenuButtonWebApp,
     ReplyKeyboardRemove,
+    CallbackQuery,
 )
 from dotenv import load_dotenv
 
@@ -89,6 +90,67 @@ async def start(message: Message):
     if referral_rewarded:
         welcome += "\n\n🎉 Пригласившему пользователю начислено 3 AC!"
     await message.answer(welcome, reply_markup=app_keyboard())
+
+
+async def process_withdrawal_action(request_id: int, admin_id: int, action: str):
+    if action not in ("complete", "reject"):
+        raise ValueError("Invalid withdrawal action")
+
+    def send():
+        data = json.dumps({"admin_id": admin_id}).encode("utf-8")
+        request = urllib.request.Request(
+            f"{API_URL}/api/bot/withdrawals/{request_id}/{action}",
+            data=data,
+            headers={"Content-Type": "application/json", "X-Bot-Token": TOKEN},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    return await asyncio.to_thread(send)
+
+
+@dp.callback_query()
+async def withdrawal_callback(callback: CallbackQuery):
+    data = callback.data or ""
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != "wd" or parts[1] not in ("complete", "reject") or not parts[2].isdigit():
+        return
+
+    if not callback.from_user or str(callback.from_user.id) not in {
+        value.strip() for value in os.getenv("ADMIN_IDS", "").split(",") if value.strip()
+    }:
+        await callback.answer("У тебя нет прав администратора.", show_alert=True)
+        return
+
+    request_id = int(parts[2])
+    action = parts[1]
+    await callback.answer("Обрабатываю заявку…")
+    try:
+        result = await process_withdrawal_action(request_id, callback.from_user.id, action)
+        if not result.get("ok"):
+            raise RuntimeError("API не подтвердил обработку")
+        if action == "complete":
+            status_text = "✅ <b>Вывод отмечен как отправленный.</b>"
+        else:
+            status_text = "❌ <b>Заявка отклонена.</b>"
+        old_text = callback.message.text or callback.message.caption or ""
+        new_text = old_text + "\\n\\n" + status_text
+        await callback.message.edit_text(new_text, reply_markup=None, parse_mode="HTML")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        if exc.code == 409:
+            await callback.answer("Эта заявка уже обработана.", show_alert=True)
+            try:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+        else:
+            await callback.answer("Не удалось обработать заявку. Проверь Backend.", show_alert=True)
+            print(f"Withdrawal action HTTP error {exc.code}: {detail}")
+    except Exception as exc:
+        await callback.answer("Ошибка обработки. Попробуй ещё раз.", show_alert=True)
+        print(f"Withdrawal action failed: {exc}")
 
 
 async def main():
