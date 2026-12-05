@@ -648,6 +648,9 @@ def bootstrap(authorization: Optional[str]=Header(None)):
                         add_app_notice(q,uid,"achievement","Достигнут уровень "+str(target),"Награда за достижение: 500 EXP.")
                         unlocked_level=True
             if not unlocked_level: break
+        q.execute("SELECT total_exp FROM users WHERE tg_id=%s",(uid,)); final_exp=int(q.fetchone()["total_exp"])
+        if level_from_exp(final_exp)["level"] > level_from_exp(me.get("total_exp",0))["level"]:
+            add_app_notice(q,uid,"level_up","Новый уровень ALASKA","Поздравляем! Твой уровень теперь "+str(level_from_exp(final_exp)["level"])+".")
         q.execute("SELECT tg_id,username,first_name,balance,cases_opened FROM users WHERE NOT (tg_id = ANY(%s)) ORDER BY balance DESC LIMIT 10",(list(ADMIN_IDS),))
         top=q.fetchall()
     level_data=level_from_exp(me.get("total_exp",0))
@@ -1538,6 +1541,7 @@ class SeasonEventInput(BaseModel):
 def activity_check_in(authorization: Optional[str]=Header(None)):
     u=current_user(authorization); uid=int(u["id"])
     with db() as c, c.cursor() as q:
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s FOR UPDATE",(uid,))
         q.execute("SELECT streak_day FROM daily_activity WHERE tg_id=%s AND activity_date=CURRENT_DATE",(uid,))
         today=q.fetchone()
         if today:
