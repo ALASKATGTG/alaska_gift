@@ -163,7 +163,7 @@ def init_db():
                       ("ЗВЁЗДЫ","Выиграй от 50 до 200 AC на баланс","⭐"))
             stars_id=q.fetchone()["id"]
         q.execute("DELETE FROM case_rewards WHERE case_id=%s",(stars_id,))
-        for amount, chance in [(50,20),(100,40),(150,20),(200,20)]:
+        for amount, chance in [(50,25),(100,50),(150,15),(200,10)]:
             q.execute("""INSERT INTO case_rewards(case_id,gift_id,weight,reward_type,reward_amount)
                          VALUES(%s,NULL,%s,'balance',%s)""",(stars_id,chance,amount))
 
