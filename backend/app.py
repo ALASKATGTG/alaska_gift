@@ -621,8 +621,8 @@ def upgrade_inventory_gift(inventory_id:int, body:dict, authorization:Optional[s
         target_value=int(target["virtual_value"])
         if source_value<=0:
             raise HTTPException(400,"У исходного подарка не задана стоимость")
-        # Вероятность в базисных пунктах, жёсткий потолок — 75%.
-        chance_bp=min(7500,(source_value*10000)//target_value)
+        # Вероятность снижена вдвое; жёсткий потолок — 37,5%.
+        chance_bp=min(3750,(source_value*5000)//target_value)
         success=secrets.randbelow(10000)<chance_bp
         q.execute("""INSERT INTO gift_upgrade_history
                      (tg_id,source_inventory_id,source_gift_id,target_gift_id,source_value,target_value,chance_basis_points,success)
