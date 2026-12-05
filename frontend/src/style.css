@@ -130,3 +130,48 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .quantity-confirm:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
 .quantity-cancel{width:100%;margin-top:8px;padding:10px;border:0;background:transparent;color:#aa9ab9;font:inherit;font-size:10px}
 @media(max-width:420px){.quantity-modal{padding:23px 17px 15px;border-radius:21px}.quantity-stepper{max-width:230px}}
+
+
+/* Virtual gift upgrade */
+.upgrade-warning{margin:12px 0 18px;padding:13px 14px;border:1px solid #76502f;border-radius:13px;background:linear-gradient(130deg,#382515,#1b1219);color:#f3d4a9}
+.upgrade-warning b{font-size:12px}
+.upgrade-warning p{margin:6px 0 0;color:#c5ad91;font-size:10px;line-height:1.55}
+.upgrade-layout{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.upgrade-column{min-width:0;padding:12px;border:1px solid #3c2a4d;border-radius:15px;background:#140e1c}
+.upgrade-column h3{margin:0 0 10px;font-size:12px;color:#e5d4f5}
+.upgrade-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.upgrade-item{min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 5px;border:1px solid #382746;border-radius:11px;background:#1b1325;color:#f5ebff;font:inherit}
+.upgrade-item>span{font-size:25px}
+.upgrade-item b{max-width:100%;font-size:9px;overflow-wrap:anywhere;text-align:center}
+.upgrade-item small{font-size:9px;color:#c5a0e8}
+.upgrade-item.selected{border-color:#b77be8;background:linear-gradient(145deg,#43245e,#21152e);box-shadow:0 0 17px #a65aff25}
+.upgrade-item:disabled{opacity:.35}
+.upgrade-preview{margin-top:15px;padding:16px;border:1px solid #68458a;border-radius:17px;background:radial-gradient(ellipse at 50% 0%,#42265c 0,transparent 58%),#130d1b;text-align:center}
+.upgrade-pair{display:flex;align-items:center;justify-content:space-around;gap:10px}
+.upgrade-pair>div{display:flex;flex-direction:column;align-items:center;gap:4px;max-width:42%}
+.upgrade-pair>div>span{font-size:37px}
+.upgrade-pair b{font-size:11px}
+.upgrade-pair small{font-size:9px;color:#c5a0e8}
+.upgrade-pair>svg{color:#d8b2ff;flex-shrink:0}
+.upgrade-chance{margin:17px 0 12px;padding:13px;border:1px solid #49335d;border-radius:12px;background:#100b17}
+.upgrade-chance>small{display:block;color:#bda0d7;font-size:9px;letter-spacing:1.7px}
+.upgrade-chance>strong{display:block;margin:4px 0 9px;color:#e4c5ff;font-size:28px}
+.upgrade-chance>div{height:7px;border-radius:10px;background:#382746;overflow:hidden}
+.upgrade-chance>div>span{display:block;height:100%;border-radius:10px;background:linear-gradient(90deg,#8c50c3,#d5a5ff);transition:width .25s ease}
+.upgrade-preview>p{margin:0 0 13px;color:#ad9dbb;font-size:10px;line-height:1.5}
+.upgrade-start{width:100%;padding:13px;border:0;border-radius:12px;background:linear-gradient(110deg,#b06aff,#7840bd 60%,#63339b);color:white;font:inherit;font-size:12px;font-weight:800;box-shadow:0 8px 25px #8f4ecb35}
+.upgrade-start:disabled{opacity:.5}
+.upgrade-result-backdrop{z-index:1400;backdrop-filter:blur(9px)}
+.upgrade-result-modal{position:relative;width:min(100%,390px);padding:26px 20px 20px;border:1px solid #7952a0;border-radius:23px;background:radial-gradient(ellipse at 50% 0%,#42265c 0,transparent 50%),linear-gradient(155deg,#21142e,#100b17 78%);box-shadow:0 24px 90px #000d;text-align:center;animation:pop .25s ease}
+.upgrade-result-icon{width:76px;height:76px;margin:0 auto 13px;display:grid;place-items:center;border-radius:23px;font-size:39px}
+.upgrade-result-icon.success{background:#2a2140;border:1px solid #a477d2;box-shadow:0 0 30px #a65aff30}
+.upgrade-result-icon.failure{background:#351c2b;border:1px solid #98536a}
+.upgrade-result-modal>small{color:#bda0d7;font-size:9px;letter-spacing:1.6px}
+.upgrade-result-modal h2{margin:9px 0;font-size:22px}
+.upgrade-result-modal p{color:#b8a9c5;font-size:11px;line-height:1.5}
+.upgrade-result-pair{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:16px 0;padding:12px;border:1px solid #49335d;border-radius:12px;background:#130d1b;font-size:10px}
+.upgrade-result-pair span{max-width:43%;overflow-wrap:anywhere}
+.upgrade-result-pair b{color:#c5a0e8}
+.upgrade-result-chance{margin-bottom:15px;color:#a99bb8;font-size:10px}
+.upgrade-result-chance b{color:#e2c6ff}
+@media(max-width:520px){.upgrade-layout{grid-template-columns:1fr}.upgrade-options{grid-template-columns:repeat(3,minmax(0,1fr))}}
