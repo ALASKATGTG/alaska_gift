@@ -78,3 +78,14 @@ nav{overflow-x:auto;scrollbar-width:thin}nav button{min-width:58px;flex:1 0 auto
 .case-modal-open{width:100%;margin-top:8px;justify-content:center;background:linear-gradient(110deg,#a65aff,#7640bd);border:0;border-radius:11px;color:#fff;padding:12px;font:inherit;font-size:11px;font-weight:700}
 .case-modal-open:disabled{opacity:.45}
 @media(max-width:430px){.case-bottom .case-card-buttons{width:100%;flex-direction:column}.case-card-buttons button{width:100%;justify-content:center}}
+
+.maintenance-admin{border-color:#79529b}
+.maintenance-button{width:100%;display:flex;align-items:center;justify-content:center;gap:8px;padding:13px;border:1px solid #a56ad0;border-radius:11px;background:linear-gradient(110deg,#70409a,#42245f);color:#fff;font:inherit;font-size:12px;font-weight:800}
+.maintenance-button:disabled{opacity:.55;cursor:not-allowed}
+.maintenance-overlay{position:fixed;inset:0;z-index:3000;display:flex;align-items:center;justify-content:center;padding:20px;background:#07040bd9;backdrop-filter:blur(8px)}
+.maintenance-window{width:min(100%,390px);padding:30px 23px;text-align:center;border:1px solid #79529b;border-radius:22px;background:linear-gradient(145deg,#28183a,#100b17 78%);box-shadow:0 20px 80px #000b}
+.maintenance-icon{font-size:54px;margin-bottom:12px}
+.maintenance-window>small{font-size:9px;letter-spacing:2px;color:#c5a0e8}
+.maintenance-window h2{margin:12px 0;font-size:23px}
+.maintenance-window p{color:#b8a9c5;font-size:13px;line-height:1.6}
+.maintenance-time{margin-top:18px;padding:12px;border:1px solid #49335d;border-radius:11px;background:#170f21;color:#d9c1ef;font-size:11px}
