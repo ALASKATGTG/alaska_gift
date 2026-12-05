@@ -271,6 +271,28 @@ def init_db():
           starts_at TIMESTAMPTZ, ends_at TIMESTAMPTZ, active BOOLEAN NOT NULL DEFAULT FALSE,
           config JSONB NOT NULL DEFAULT '{}'::jsonb
         );
+        CREATE TABLE IF NOT EXISTS season_collections(
+          id BIGSERIAL PRIMARY KEY,
+          season_id BIGINT NOT NULL REFERENCES seasonal_events(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          reward_exp INTEGER NOT NULL DEFAULT 500 CHECK(reward_exp>=0),
+          frame_title TEXT NOT NULL DEFAULT '',
+          frame_icon TEXT NOT NULL DEFAULT '❄',
+          active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS season_collection_items(
+          collection_id BIGINT NOT NULL REFERENCES season_collections(id) ON DELETE CASCADE,
+          gift_id BIGINT NOT NULL REFERENCES gifts(id) ON DELETE CASCADE,
+          PRIMARY KEY(collection_id,gift_id)
+        );
+        CREATE TABLE IF NOT EXISTS season_collection_claims(
+          tg_id BIGINT NOT NULL REFERENCES users(tg_id) ON DELETE CASCADE,
+          collection_id BIGINT NOT NULL REFERENCES season_collections(id) ON DELETE CASCADE,
+          claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY(tg_id,collection_id)
+        );
         CREATE TABLE IF NOT EXISTS cosmetic_items(
           id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('title','frame')),
           title TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '✦', description TEXT NOT NULL DEFAULT '',
@@ -1904,6 +1926,108 @@ def claim_weekly_tournament(authorization: Optional[str]=Header(None)):
         add_app_notice(q,uid,"tournament_reward","Награда недельного турнира",f"Место: {rank}. Начислено {reward} EXP.")
     return {"ok":True,"rank":rank,"exp_reward":reward}
 
+
+
+@app.get("/api/season/collections")
+def get_season_collections(authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT id,title,starts_at,ends_at FROM seasonal_events
+                     WHERE active=TRUE AND (starts_at IS NULL OR starts_at<=NOW())
+                     AND (ends_at IS NULL OR ends_at>NOW()) ORDER BY id DESC LIMIT 1""")
+        season=q.fetchone()
+        if not season:
+            return {"season":None,"collections":[]}
+        q.execute("""SELECT sc.id,sc.title,sc.description,sc.reward_exp,sc.frame_title,sc.frame_icon,
+                     COUNT(sci.gift_id) AS total,
+                     COUNT(sci.gift_id) FILTER (WHERE EXISTS(
+                       SELECT 1 FROM inventory i WHERE i.tg_id=%s AND i.gift_id=sci.gift_id AND i.status='active'
+                     )) AS owned,
+                     BOOL_OR(scc.collection_id IS NOT NULL) AS claimed
+                     FROM season_collections sc
+                     LEFT JOIN season_collection_items sci ON sci.collection_id=sc.id
+                     LEFT JOIN season_collection_claims scc ON scc.collection_id=sc.id AND scc.tg_id=%s
+                     WHERE sc.season_id=%s AND sc.active=TRUE
+                     GROUP BY sc.id ORDER BY sc.id""",(uid,uid,season["id"]))
+        collections=q.fetchall()
+        for item in collections:
+            item["total"]=int(item["total"] or 0); item["owned"]=int(item["owned"] or 0)
+            item["claimed"]=bool(item["claimed"]); item["completed"]=item["total"]>0 and item["owned"]>=item["total"]
+            q.execute("""SELECT g.id,g.name,g.emoji,g.rarity,
+                         EXISTS(SELECT 1 FROM inventory i WHERE i.tg_id=%s AND i.gift_id=g.id AND i.status='active') AS owned
+                         FROM season_collection_items sci JOIN gifts g ON g.id=sci.gift_id
+                         WHERE sci.collection_id=%s ORDER BY g.name""",(uid,item["id"]))
+            item["items"]=q.fetchall()
+    return {"season":season,"collections":collections}
+
+
+@app.post("/api/season/collections/{collection_id}/claim")
+def claim_season_collection(collection_id:int,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization); uid=int(u["id"])
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT sc.*,se.id AS active_season FROM season_collections sc
+                     JOIN seasonal_events se ON se.id=sc.season_id
+                     WHERE sc.id=%s AND sc.active=TRUE AND se.active=TRUE
+                     AND (se.starts_at IS NULL OR se.starts_at<=NOW())
+                     AND (se.ends_at IS NULL OR se.ends_at>NOW()) FOR UPDATE OF sc""",(collection_id,))
+        col=q.fetchone()
+        if not col: raise HTTPException(404,"Сезонная коллекция не найдена или сезон завершён")
+        q.execute("""SELECT COUNT(*) AS total,COUNT(*) FILTER (WHERE EXISTS(
+                     SELECT 1 FROM inventory i WHERE i.tg_id=%s AND i.gift_id=sci.gift_id AND i.status='active'
+                     )) AS owned FROM season_collection_items sci WHERE sci.collection_id=%s""",(uid,collection_id))
+        p=q.fetchone()
+        if int(p["total"])==0 or int(p["owned"])<int(p["total"]):
+            raise HTTPException(400,"Собери все подарки этой сезонной серии")
+        q.execute("INSERT INTO season_collection_claims(tg_id,collection_id) VALUES(%s,%s) ON CONFLICT DO NOTHING RETURNING collection_id",(uid,collection_id))
+        if not q.fetchone(): raise HTTPException(409,"Награда за эту коллекцию уже получена")
+        reward=int(col["reward_exp"])
+        if reward:
+            q.execute("UPDATE users SET total_exp=total_exp+%s WHERE tg_id=%s",(reward,uid))
+        frame_title=(col["frame_title"] or "").strip()
+        if frame_title:
+            q.execute("""INSERT INTO cosmetic_items(kind,title,icon,description,unlock_level,active,price_ac)
+                         VALUES('frame',%s,%s,%s,1,TRUE,100)
+                         ON CONFLICT DO NOTHING""",(frame_title,col["frame_icon"],"Награда сезонной коллекции"))
+            q.execute("SELECT id FROM cosmetic_items WHERE kind='frame' AND title=%s AND active=TRUE ORDER BY id DESC LIMIT 1",(frame_title,))
+            frame=q.fetchone()
+            if frame:
+                q.execute("INSERT INTO user_cosmetics(tg_id,cosmetic_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(uid,frame["id"]))
+        add_app_notice(q,uid,"season_collection","Сезонная коллекция завершена",f"Получено: {reward} EXP"+(f" и рамка «{frame_title}»." if frame_title else "."))
+    return {"ok":True,"reward_exp":reward,"frame_title":frame_title}
+
+
+@app.post("/api/admin/season/collections")
+def admin_create_season_collection(body:dict,authorization: Optional[str]=Header(None)):
+    u=current_user(authorization)
+    if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    title=str(body.get("title") or "").strip()
+    description=str(body.get("description") or "").strip()
+    gift_ids=body.get("gift_ids") or []
+    frame_title=str(body.get("frame_title") or "").strip()
+    frame_icon=str(body.get("frame_icon") or "❄").strip()[:8]
+    reward_exp=int(body.get("reward_exp") or 500)
+    if len(title)<2 or len(title)>80: raise HTTPException(400,"Название должно содержать от 2 до 80 символов")
+    if not isinstance(gift_ids,list) or len(gift_ids)<2 or len(gift_ids)>30: raise HTTPException(400,"Добавь от 2 до 30 подарков")
+    try: ids=list(dict.fromkeys(int(x) for x in gift_ids))
+    except Exception: raise HTTPException(400,"Некорректный список подарков")
+    if len(ids)!=len(gift_ids): raise HTTPException(400,"В наборе не должно быть повторов")
+    if reward_exp<0 or reward_exp>10000: raise HTTPException(400,"Награда EXP должна быть от 0 до 10000")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT id FROM seasonal_events WHERE active=TRUE
+                     AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>NOW())
+                     ORDER BY id DESC LIMIT 1""")
+        season=q.fetchone()
+        if not season: raise HTTPException(400,"Сначала запусти активный сезон")
+        q.execute("SELECT id FROM gifts WHERE id=ANY(%s) AND active=TRUE AND collectible=TRUE",(ids,))
+        found={int(x["id"]) for x in q.fetchall()}
+        if found!=set(ids): raise HTTPException(400,"Выбраны недоступные или неколлекционные подарки")
+        q.execute("""INSERT INTO season_collections(season_id,title,description,reward_exp,frame_title,frame_icon)
+                     VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",
+                  (season["id"],title,description,reward_exp,frame_title,frame_icon))
+        cid=q.fetchone()["id"]
+        for gid in ids:
+            q.execute("INSERT INTO season_collection_items(collection_id,gift_id) VALUES(%s,%s)",(cid,gid))
+    return {"ok":True,"id":cid,"title":title,"items":len(ids)}
 
 @app.post("/api/collection/sets/claim")
 def claim_collection_set(body:dict,authorization: Optional[str]=Header(None)):
