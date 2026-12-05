@@ -76,8 +76,16 @@ def init_db():
           tg_id BIGINT PRIMARY KEY, username TEXT, first_name TEXT NOT NULL DEFAULT '',
           balance BIGINT NOT NULL DEFAULT 0 CHECK(balance >= 0),
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), best_gift_value BIGINT NOT NULL DEFAULT 0,
-          cases_opened BIGINT NOT NULL DEFAULT 0
+          cases_opened BIGINT NOT NULL DEFAULT 0,
+          is_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+          blocked_reason TEXT NOT NULL DEFAULT '',
+          blocked_at TIMESTAMPTZ,
+          blocked_by BIGINT
         );
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_reason TEXT NOT NULL DEFAULT '';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked_by BIGINT;
         CREATE TABLE IF NOT EXISTS app_settings(
           key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT ''
         );
@@ -118,7 +126,12 @@ def init_db():
         ALTER TABLE inventory ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
         ALTER TABLE inventory ADD COLUMN IF NOT EXISTS withdrawable BOOLEAN NOT NULL DEFAULT TRUE;
         ALTER TABLE inventory DROP CONSTRAINT IF EXISTS inventory_status_check;
-        ALTER TABLE inventory ADD CONSTRAINT inventory_status_check CHECK(status IN ('active','sold','withdrawn','burned','upgraded'));
+        ALTER TABLE inventory ADD CONSTRAINT inventory_status_check CHECK(status IN ('active','sold','withdrawn','burned','upgraded','admin_removed'));
+        CREATE TABLE IF NOT EXISTS admin_inventory_actions(
+          id BIGSERIAL PRIMARY KEY, admin_tg_id BIGINT NOT NULL, user_tg_id BIGINT NOT NULL,
+          inventory_id BIGINT, gift_id BIGINT, action TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         CREATE TABLE IF NOT EXISTS gift_upgrade_history(
           id BIGSERIAL PRIMARY KEY, tg_id BIGINT NOT NULL REFERENCES users(tg_id),
           source_inventory_id BIGINT NOT NULL, source_gift_id BIGINT NOT NULL REFERENCES gifts(id),
@@ -358,7 +371,15 @@ def verify_init_data(raw: str):
 def current_user(authorization: Optional[str]):
     if not authorization or not authorization.startswith("tma "):
         raise HTTPException(401, "Open this app inside Telegram")
-    return verify_init_data(authorization[4:])
+    user = verify_init_data(authorization[4:])
+    uid = int(user["id"])
+    with db() as c, c.cursor() as q:
+        q.execute("SELECT is_blocked,blocked_reason FROM users WHERE tg_id=%s", (uid,))
+        state = q.fetchone()
+        if state and state["is_blocked"] and uid not in ADMIN_IDS:
+            reason = state.get("blocked_reason") or "Доступ ограничен администрацией"
+            raise HTTPException(403, "Аккаунт заблокирован. Причина: " + reason)
+    return user
 
 def ensure_user(u):
     uid=int(u["id"])
@@ -983,5 +1004,78 @@ def admin_users(authorization:Optional[str]=Header(None)):
     u=current_user(authorization)
     if int(u["id"]) not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
     with db() as c,c.cursor() as q:
-        q.execute("SELECT tg_id,username,first_name,balance,cases_opened,created_at FROM users ORDER BY created_at DESC LIMIT 200")
+        q.execute("SELECT tg_id,username,first_name,balance,cases_opened,created_at,is_blocked,blocked_reason FROM users ORDER BY created_at DESC LIMIT 200")
         return {"users":q.fetchall()}
+class AdminGiftGrant(BaseModel):
+    gift_id: int = Field(gt=0)
+
+class AdminBlockInput(BaseModel):
+    blocked: bool
+    reason: str = Field(default="", max_length=200)
+
+@app.get("/api/admin/users/{user_id}/inventory")
+def admin_user_inventory(user_id:int, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id,username,first_name,balance,is_blocked,blocked_reason FROM users WHERE tg_id=%s",(user_id,))
+        user=q.fetchone()
+        if not user: raise HTTPException(404,"Пользователь не найден")
+        q.execute("""SELECT i.id,i.gift_id,g.name,g.emoji,g.rarity,g.virtual_value,g.collectible,
+                            i.withdrawable,i.acquired_at,
+                            EXISTS(SELECT 1 FROM gift_withdrawals w WHERE w.inventory_id=i.id AND w.status='pending') AS withdrawal_pending
+                     FROM inventory i JOIN gifts g ON g.id=i.gift_id
+                     WHERE i.tg_id=%s AND i.status='active' AND g.active=TRUE
+                     ORDER BY i.acquired_at DESC""",(user_id,))
+        items=q.fetchall()
+        q.execute("SELECT id,name,emoji,virtual_value FROM gifts WHERE active=TRUE AND collectible=TRUE ORDER BY name")
+        catalog=q.fetchall()
+    return {"user":user,"inventory":items,"gift_catalog":catalog}
+
+@app.post("/api/admin/users/{user_id}/inventory")
+def admin_grant_inventory(user_id:int, body:AdminGiftGrant, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s FOR UPDATE",(user_id,))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь не найден")
+        q.execute("SELECT id,name,emoji,collectible FROM gifts WHERE id=%s AND active=TRUE AND collectible=TRUE",(body.gift_id,))
+        gift=q.fetchone()
+        if not gift: raise HTTPException(404,"Виртуальный коллекционный подарок не найден")
+        q.execute("INSERT INTO inventory(tg_id,gift_id,withdrawable) VALUES(%s,%s,FALSE) RETURNING id",(user_id,body.gift_id))
+        inventory_id=q.fetchone()["id"]
+        q.execute("INSERT INTO admin_inventory_actions(admin_tg_id,user_tg_id,inventory_id,gift_id,action) VALUES(%s,%s,%s,%s,'grant')",(admin,user_id,inventory_id,body.gift_id))
+    return {"ok":True,"inventory_id":inventory_id,"gift":gift}
+
+@app.delete("/api/admin/users/{user_id}/inventory/{inventory_id}")
+def admin_remove_inventory(user_id:int, inventory_id:int, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    with db() as c,c.cursor() as q:
+        q.execute("""SELECT i.gift_id,i.withdrawable,g.name
+                     FROM inventory i JOIN gifts g ON g.id=i.gift_id
+                     WHERE i.id=%s AND i.tg_id=%s AND i.status='active' AND g.active=TRUE
+                     FOR UPDATE OF i""",(inventory_id,user_id))
+        item=q.fetchone()
+        if not item: raise HTTPException(404,"Активный предмет пользователя не найден")
+        if item["withdrawable"]: raise HTTPException(400,"Можно забирать только виртуальные коллекционные предметы")
+        q.execute("SELECT 1 FROM gift_withdrawals WHERE inventory_id=%s AND status='pending'",(inventory_id,))
+        if q.fetchone(): raise HTTPException(409,"По этому предмету есть незавершённая заявка")
+        q.execute("UPDATE inventory SET status='admin_removed' WHERE id=%s",(inventory_id,))
+        q.execute("INSERT INTO admin_inventory_actions(admin_tg_id,user_tg_id,inventory_id,gift_id,action) VALUES(%s,%s,%s,%s,'remove')",(admin,user_id,inventory_id,item["gift_id"]))
+    return {"ok":True,"removed":item["name"]}
+
+@app.patch("/api/admin/users/{user_id}/block")
+def admin_set_user_block(user_id:int, body:AdminBlockInput, authorization:Optional[str]=Header(None)):
+    u=current_user(authorization); admin=int(u["id"])
+    if admin not in ADMIN_IDS: raise HTTPException(403,"Доступ запрещён")
+    if user_id in ADMIN_IDS: raise HTTPException(400,"Нельзя блокировать администратора")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT tg_id FROM users WHERE tg_id=%s",(user_id,))
+        if not q.fetchone(): raise HTTPException(404,"Пользователь не найден")
+        q.execute("""UPDATE users SET is_blocked=%s,blocked_reason=%s,
+                     blocked_at=CASE WHEN %s THEN NOW() ELSE NULL END,
+                     blocked_by=CASE WHEN %s THEN %s ELSE NULL END WHERE tg_id=%s""",
+                  (body.blocked,body.reason.strip() if body.blocked else "",body.blocked,body.blocked,admin,user_id))
+    return {"ok":True,"blocked":body.blocked}
+
