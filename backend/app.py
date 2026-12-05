@@ -756,6 +756,15 @@ def verify_bot_admin(admin_id: int, x_bot_token: Optional[str]):
         raise HTTPException(403, "Forbidden")
     if admin_id not in ADMIN_IDS:
         raise HTTPException(403, "Admin access denied")
+@app.get("/api/bot/user-status/{user_id}")
+def bot_user_status(user_id:int, x_bot_token:Optional[str]=Header(None)):
+    if not BOT_TOKEN or not x_bot_token or not hmac.compare_digest(x_bot_token,BOT_TOKEN):
+        raise HTTPException(403,"Forbidden")
+    with db() as c,c.cursor() as q:
+        q.execute("SELECT is_blocked,blocked_reason FROM users WHERE tg_id=%s",(user_id,))
+        row=q.fetchone()
+    return {"blocked":bool(row and row["is_blocked"]),"reason":(row or {}).get("blocked_reason","")}
+
 
 
 @app.post("/api/bot/withdrawals/{request_id}/complete")
