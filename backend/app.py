@@ -1,11 +1,11 @@
-import os, json, hmac, hashlib, urllib.parse, urllib.request, re, html, secrets
+import os, json, hmac, hashlib, urllib.parse, urllib.request, re, html, secrets, time
 from dotenv import load_dotenv
 load_dotenv()
 from datetime import datetime, timezone, date
 from typing import Optional
 import psycopg2
 from psycopg2.extras import RealDictCursor
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -129,6 +129,8 @@ def init_db():
           key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT ''
         );
         INSERT INTO app_settings(key,value) VALUES('maintenance_until','')
+        ON CONFLICT(key) DO NOTHING;
+        INSERT INTO app_settings(key,value) VALUES('maintenance_mode','false')
         ON CONFLICT(key) DO NOTHING;
         INSERT INTO app_settings(key,value) VALUES('upgrader_enabled','true')
         ON CONFLICT(key) DO NOTHING;
@@ -734,17 +736,48 @@ def upgrader_state():
 
 def maintenance_state():
     with db() as c, c.cursor() as q:
-        q.execute("SELECT value FROM app_settings WHERE key='maintenance_until'")
-        row=q.fetchone()
-        value=(row or {}).get("value") or ""
-        q.execute("SELECT COALESCE(NULLIF(%s,'')::timestamptz>NOW(),FALSE) AS active", (value,))
-        active=q.fetchone()["active"]
-    return {"active": bool(active), "until": value if active else None}
+        q.execute("SELECT key,value FROM app_settings WHERE key IN ('maintenance_until','maintenance_mode')")
+        settings={row['key']: row['value'] for row in q.fetchall()}
+        value=settings.get('maintenance_until') or ''
+        q.execute("SELECT COALESCE(NULLIF(%s,'')::timestamptz>NOW(),FALSE) AS timed_active", (value,))
+        timed_active=q.fetchone()['timed_active']
+    active=(settings.get('maintenance_mode','false').lower()=='true') or bool(timed_active)
+    return {'active': bool(active), 'until': value if timed_active else None,
+            'message': 'ALASKA GIFTS временно закрыт на техническое обслуживание. Мы проводим доработку и сообщим, когда приложение снова откроется.'}
 
-@app.get("/api/maintenance")
+
+def broadcast_maintenance_notice():
+    if not BOT_TOKEN:
+        print('Maintenance broadcast skipped: BOT_TOKEN is missing')
+        return
+    with db() as c, c.cursor() as q:
+        q.execute('SELECT tg_id FROM users')
+        user_ids=[int(row['tg_id']) for row in q.fetchall()]
+    message=('🛠 <b>ALASKA GIFTS временно закрывается на доработку</b>\n\n'
+             'Мы проводим технические работы и улучшаем приложение. На время работ игровые функции будут недоступны.\n\n'
+             'При повторном открытии приложения ты также увидишь уведомление. '
+             'Мы сообщим отдельным сообщением, когда ALASKA GIFTS снова заработает.\n\n'
+             'Спасибо за понимание!')
+    sent=0
+    failed=0
+    for user_id in user_ids:
+        try:
+            payload=urllib.parse.urlencode({'chat_id':str(user_id),'text':message,'parse_mode':'HTML','disable_web_page_preview':'true'}).encode('utf-8')
+            request=urllib.request.Request('https://api.telegram.org/bot'+BOT_TOKEN+'/sendMessage',data=payload,method='POST')
+            with urllib.request.urlopen(request,timeout=8) as response:
+                result=json.loads(response.read().decode('utf-8'))
+                if result.get('ok'): sent+=1
+                else: failed+=1
+        except Exception as exc:
+            failed+=1
+            print('Maintenance broadcast failed for',user_id,exc)
+        time.sleep(0.05)
+    print(f'Maintenance broadcast complete: sent={sent}, failed={failed}, total={len(user_ids)}')
+
+
+@app.get('/api/maintenance')
 def get_maintenance():
     return maintenance_state()
-
 
 @app.get("/api/upgrader")
 def get_upgrader_state():
@@ -766,21 +799,17 @@ def set_upgrader_state(body: dict, authorization: Optional[str] = Header(None)):
     return {"ok": True, "active": enabled}
 
 @app.post("/api/admin/maintenance/start")
-def start_maintenance(authorization: Optional[str]=Header(None)):
+def start_maintenance(background_tasks: BackgroundTasks, authorization: Optional[str]=Header(None)):
     u=current_user(authorization)
-    if int(u["id"]) not in ADMIN_IDS:
-        raise HTTPException(403,"Доступ запрещён")
+    if int(u['id']) not in ADMIN_IDS:
+        raise HTTPException(403,'Доступ запрещён')
+    state=maintenance_state()
     with db() as c, c.cursor() as q:
-        q.execute("""UPDATE app_settings
-                     SET value=(NOW()+INTERVAL '1 hour')::timestamptz::text
-                     WHERE key='maintenance_until'
-                     RETURNING value""")
-        row=q.fetchone()
-        if not row:
-            q.execute("INSERT INTO app_settings(key,value) VALUES('maintenance_until',(NOW()+INTERVAL '1 hour')::timestamptz::text) RETURNING value")
-            row=q.fetchone()
-    return {"ok":True,"active":True,"until":row["value"]}
-
+        q.execute("INSERT INTO app_settings(key,value) VALUES('maintenance_mode','true') ON CONFLICT(key) DO UPDATE SET value='true'")
+        q.execute("UPDATE app_settings SET value='' WHERE key='maintenance_until'")
+    if not state['active']:
+        background_tasks.add_task(broadcast_maintenance_notice)
+    return {'ok':True,'active':True,'until':None,'broadcast_queued':not state['active']}
 
 @app.post("/api/admin/maintenance/stop")
 def stop_maintenance(authorization: Optional[str]=Header(None)):
@@ -789,6 +818,7 @@ def stop_maintenance(authorization: Optional[str]=Header(None)):
         raise HTTPException(403,"Доступ запрещён")
     with db() as c, c.cursor() as q:
         q.execute("UPDATE app_settings SET value='' WHERE key='maintenance_until'")
+        q.execute("UPDATE app_settings SET value='false' WHERE key='maintenance_mode'")
     return {"ok":True,"active":False,"until":None}
 
 @app.on_event("startup")
