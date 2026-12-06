@@ -83,6 +83,22 @@ async def start(message: Message):
                 return
         except Exception as exc:
             print(f"User block status check failed: {exc}")
+    try:
+        def check_maintenance():
+            request = urllib.request.Request(f"{API_URL}/api/maintenance")
+            with urllib.request.urlopen(request, timeout=8) as response:
+                return json.loads(response.read().decode("utf-8"))
+        maintenance = await asyncio.to_thread(check_maintenance)
+        if maintenance.get("active"):
+            await message.answer(
+                "🛠 ALASKA GIFTS временно закрыт на техническое обслуживание.\\n\\n"
+                "Мы проводим доработку и улучшаем приложение. Игровые функции временно недоступны. "
+                "Мы отправим сообщение, когда работы завершатся. Спасибо за понимание!"
+            )
+            return
+    except Exception as exc:
+        print(f"Maintenance status check failed: {exc}")
+
     args = (message.text or "").split(maxsplit=1)
     referral_rewarded = False
     if len(args) > 1 and args[0].split("@")[0] == "/start":
